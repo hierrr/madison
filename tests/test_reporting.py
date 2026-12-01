@@ -220,6 +220,36 @@ class ValidatedExtraCheckTests(unittest.TestCase):
         self.assertIn("내부 라벨에서만 유래", calls[0])       # 수정 호출에 위반이 전달됨
 
 
+class GenPeriodShapeTests(unittest.TestCase):
+    def setUp(self):
+        self._saved = db._conn
+        db._conn = _mem_db()
+
+    def tearDown(self):
+        db._conn.close()
+        db._conn = self._saved
+
+    def test_week_depth_violation_triggers_repair(self):
+        calls = []
+        deep = "- Acme\n    - 결제\n        - 정기결제\n            - 카드 변경"
+        flat = "- Acme\n    - 결제\n        - 정기결제; 카드 변경"
+
+        def fake_run(site, prompt, **kw):
+            calls.append(prompt)
+            return llm.Result(ok=True, text=deep if len(calls) == 1 else flat, model="test")
+        orig_run, orig_daily = reporting.llm.run, reporting.daily_for
+        reporting.llm.run = fake_run
+        reporting.daily_for = lambda d, today: "- Acme\n    - 결제"
+        try:
+            md, _, _ = reporting.gen_period("week", "2026-08-24")
+        finally:
+            reporting.llm.run, reporting.daily_for = orig_run, orig_daily
+        self.assertEqual(md, flat)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("12칸 세부 단계", calls[1])
+        self.assertIn("들여쓰기 0/4/8칸", calls[1])               # 주간 수리는 12칸을 허용하지 않는다
+
+
 class WorkerPidTests(unittest.TestCase):
     def test_foreign_process_with_live_pid_is_not_a_worker(self):
         import os, subprocess

@@ -321,7 +321,7 @@ def _prev_daily(c, day: str, back: int = 3):
     return None
 
 
-def _validated(md: str, allowed, block_services, ref: str, extra_check=None):
+def _validated(md: str, allowed, block_services, ref: str, extra_check=None, period=False):
     """검증 → 위반이 있으면 같은 모델로 수정 호출 1회 → 남은 위반은 기록(needs_review).
     extra_check(md)→list: 형식 밖 추가 검사(라벨 유래 과제명 등) — 수정본에도 다시 적용된다."""
     def check(m):
@@ -330,7 +330,7 @@ def _validated(md: str, allowed, block_services, ref: str, extra_check=None):
     if not problems:
         return md, []
     log.info("report %s 검증 위반 %d건 — 수정 호출: %s", ref, len(problems), "; ".join(problems[:4]))
-    fix = llm.run("report", report.repair_prompt(md, problems), ref=f"repair:{ref}")
+    fix = llm.run("report", report.repair_prompt(md, problems, period=period), ref=f"repair:{ref}")
     if fix.ok:
         fixed = report.strip_meta(llm.strip_fences(fix.text))
         left = check(fixed)
@@ -451,7 +451,8 @@ def gen_period(range_: str, day: str):
         return None, res, fallback
     allowed = reg.names() + reg.proposed_names()
     block_services = [n for _, d_md in dailies for n in report.top_level_names(d_md)]
-    md, problems = _validated(md, allowed, block_services, f"{range_}:{day}")
+    md, problems = _validated(md, allowed, block_services, f"{range_}:{day}",
+                              extra_check=lambda m: report.period_shape(m, range_), period=True)
     if problems:
         log.info("report %s %s 검증 잔여 %d건", range_, day, len(problems))
     return md, res, fallback

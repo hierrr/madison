@@ -455,3 +455,54 @@ class MetaPhraseTests(unittest.TestCase):
         self.assertIn("서비스 배치도 업무일지의 것을 그대로 따른다", p)
         d = report.build_day_prompt("2026-08-24", {"proj": {"sessions": [_session(1)], "turns": 1, "n_sessions": 1}}, _reg(["Acme"]))
         self.assertIn("저장소·디렉터리 이름은", d)
+
+    def test_period_prompts_are_terse(self):
+        w = report.build_period_prompt("week", "2026-08-24", [("2026-08-24", "- Acme\n    - A")], _reg(["Acme"]))
+        m = report.build_period_prompt("month", "2026-08-01", [("2026-08-24", "- Acme\n    - A")], _reg(["Acme"]))
+        for p in (w, m):                                              # 간결 형식은 주간·월간 공통
+            self.assertIn("12칸 금지", p)
+            self.assertIn(f"{report.PERIOD_LINE_MAX}자를 넘기지", p)   # 프롬프트와 검사가 같은 상한을 쓴다
+            self.assertIn("남은 일 목록", p)
+            self.assertIn("\n- 서비스A\n    - 결제\n        - 정기결제", p)   # 예시도 실제 0/4/8칸
+            self.assertNotIn("0/4/8/12칸", p)                         # 12칸 허용 문구가 없다
+            self.assertNotIn("더 세부는 12칸", p)
+        self.assertIn(f"과제당 {report.PERIOD_MAX_DETAILS['week']}줄 이내", w)
+        self.assertIn(f"서비스당 주제 {report.MONTH_MAX_TOPICS}개 이내, 주제당 세부 {report.PERIOD_MAX_DETAILS['month']}줄 이내", m)
+        self.assertIn("주간 한 주치보다 짧아야", m)
+        self.assertNotIn("서비스당 주제", w)
+        d = report.build_day_prompt("2026-08-24", {"proj": {"sessions": [_session(1)], "turns": 1, "n_sessions": 1}}, _reg(["Acme"]))
+        self.assertIn("더 세부는 12칸", d)                            # 일일은 그대로
+        self.assertNotIn("간결 형식", d)
+
+    def test_period_shape(self):
+        long = "가" * (report.PERIOD_LINE_MAX + 1)
+        md = ("- Acme\n    - 결제\n" + "".join(f"        - 세부{i}\n" for i in range(5))
+              + "    - 앱\n        - 빌드\n            - 너무 깊음\n"
+              + f"    - {long}\n- Beta\n    - 보안\n        - 하나")
+        week = report.period_shape(md, "week")
+        self.assertEqual(sum("12칸 세부 단계" in x for x in week), 1)
+        self.assertEqual(sum("줄이 김" in x for x in week), 1)
+        self.assertEqual([x for x in week if "과제 세부" in x],
+                         [f"과제 세부 5줄({report.PERIOD_MAX_DETAILS['week']}줄 이하) — '결제'"])
+        self.assertFalse(any("서비스 주제" in x for x in week))     # 주제 수는 월간만
+        month = report.period_shape(md, "month")
+        self.assertEqual(sum("12칸 세부 단계" in x for x in month), 1)
+        self.assertEqual(sum("줄이 김" in x for x in month), 1)
+        self.assertEqual([x for x in month if "과제 세부" in x],
+                         [f"과제 세부 5줄({report.PERIOD_MAX_DETAILS['month']}줄 이하) — '결제'"])   # 앱은 세부 1줄(12칸 제외)
+        many = "- Acme\n" + "".join(f"    - 주제{i}\n" for i in range(report.MONTH_MAX_TOPICS + 1)) + "- Beta\n    - 하나"
+        self.assertEqual(report.period_shape(many, "month"),
+                         [f"서비스 주제 {report.MONTH_MAX_TOPICS + 1}개({report.MONTH_MAX_TOPICS}개 이하) — 'Acme'"])
+        self.assertEqual(report.period_shape(many, "week"), [])
+        self.assertEqual(report.period_shape("- Acme\n    - 결제; 정기결제 → 배포\n    - 앱\n        - 출시", "week"), [])
+        odd = "- Acme\n    - 결제\n" + "".join(f"          - 세부{i}\n" for i in range(5))   # 10칸도 세부로 센다
+        self.assertEqual([x for x in report.period_shape(odd, "week") if "과제 세부" in x],
+                         [f"과제 세부 5줄({report.PERIOD_MAX_DETAILS['week']}줄 이하) — '결제'"])
+        fix = report.repair_prompt(md, week)
+        self.assertIn("'12칸 세부 단계'는", fix)
+        self.assertIn("들여쓰기 0/4/8칸", fix)
+        self.assertIn("'서비스 주제'는", report.repair_prompt(many, report.period_shape(many, "month"), period=True))
+        plain = report.repair_prompt("- Acme\n  - A", ["2행: 들여쓰기 2칸 (0/4/8/12만 허용)"])   # 일일 수리는 그대로
+        self.assertNotIn("분량 위반", plain)
+        self.assertIn("들여쓰기 0/4/8/12칸", plain)
+        self.assertIn("들여쓰기 0/4/8칸", report.repair_prompt("- Acme\n      - A", ["2행: 들여쓰기 6칸"], period=True))

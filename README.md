@@ -77,7 +77,10 @@ push a piece of work from one machine to another without walking over to it.
   archive doubles as its memory; no separate store), and a validator catches
   label-derived task names and has them renamed. Nothing is truncated — an
   oversized session is condensed first instead of cut. Weekly and monthly
-  reports are synthesized from the stored daily reports, not from raw logs. Top-level grouping uses a service
+  reports are synthesized from the stored daily reports, not from raw logs, and
+  kept meeting-short — one-line `task; what changed → status` items, at most one
+  detail level, line length and item counts capped by the validator (the
+  monthly one tighter than a single week). Top-level grouping uses a service
   registry the writer maintains itself (seeded from `.env`, see below), an item
   is filed under the service it is *about* — a hub bug you hit while another
   repo was open lands under the hub, not that repo — and every report passes a
