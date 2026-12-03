@@ -83,7 +83,7 @@ def status(c, device_id=None):
 def reconcile(c, device_id, body):
     agent, sid = body.get("agent"), str(body.get("session_id") or "")
     run_id = str(body.get("run_id") or "")
-    if agent not in ("claude-code", "codex-cli") or not 0 < len(sid) <= 160 or not 0 < len(run_id) <= 80:
+    if agent not in ("claude-code", "codex-cli", "antigravity") or not 0 < len(sid) <= 160 or not 0 < len(run_id) <= 80:
         raise ValueError("에이전트·세션·대조 작업 ID가 올바르지 않습니다")
     samples = body.get("samples") or []
     if not isinstance(samples, list) or len(samples) > 4000:
@@ -136,7 +136,10 @@ def reconcile(c, device_id, body):
             result["status"] = "before_tracking"
         else:
             project, frontend = tokens.ledger_key(session["project"], session)
-            account = tokens.ledger_account(None, session)   # 대조는 이벤트가 없다 — 세션에 저장된 계정
+            # New collectors retain the observed account in a queued exit job.
+            # An older exit can arrive after this conversation changed accounts.
+            account = tokens.ledger_account(body.get("account"), session,
+                                            observed=body.get("account_observed") is True)
             baseline = old
             with tokens.savepoint(c, "reconcile_session"):
                 for ts, model, value in clean:
@@ -159,7 +162,8 @@ def reconcile(c, device_id, body):
     result["added_total"] = sum(result["added"][k] for k in ("in", "out", "cr", "cw"))
     evidence = {"source": str(body.get("source") or "")[:40], "complete": body.get("complete") is True,
                 "local_cum": final, "hub_cum_before": old,
-                "account": tokens.ledger_account(None, session),
+                "account": tokens.ledger_account(body.get("account"), session,
+                                                  observed=body.get("account_observed") is True),
                 "first_ts": clean[0][0].isoformat() if clean else None,
                 "last_ts": clean[-1][0].isoformat() if clean else None}
     if isinstance(body.get("local_total"), int):

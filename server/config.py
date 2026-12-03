@@ -38,6 +38,16 @@ def _find_codex() -> str:
     return "codex"
 
 
+def _find_agy() -> str:
+    """공식 설치 경로도 확인한다 — launchd PATH에 ~/.local/bin이 없을 수 있다."""
+    import shutil
+    found = shutil.which("agy")
+    if found:
+        return found
+    local = Path.home() / ".local/bin/agy"
+    return str(local) if local.is_file() else "agy"
+
+
 class Config:
     def __init__(self):
         env = _load_env(REPO_ROOT / ".env")
@@ -116,6 +126,10 @@ class Config:
         # 프로바이더마다 수집 주기가 따로다 — Claude(엔드포인트가 429를 내므로 느리게)·Codex(매번 app-server 기동)
         self.usage_poll_sec = max(60, int(get("USAGE_POLL_SEC", "180")))
         self.usage_codex_poll_sec = max(30, int(get("USAGE_CODEX_POLL_SEC", "60")))
+        # Antigravity는 OS의 통합 로그인을 사용한다. 폴더별 로그인으로 추측하지 않고 명시적으로 켠 경우만 읽는다.
+        self.usage_antigravity_enabled = get("USAGE_ANTIGRAVITY", "0") == "1"
+        self.usage_antigravity_poll_sec = max(60, int(get("USAGE_ANTIGRAVITY_POLL_SEC", "180")))
+        self.agy_bin = get("AGY_BIN") or _find_agy()
 
     def llm_timeout(self, site: str) -> int:
         return self._llm_timeouts.get(site, self._llm_timeouts["report"])

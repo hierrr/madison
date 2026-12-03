@@ -20,6 +20,7 @@ import uuid
 KINDS = ("in", "out", "cr", "cw", "th")
 _ACCOUNT_UNSET = object()
 _account_cache = _ACCOUNT_UNSET
+_antigravity_cache = _ACCOUNT_UNSET
 
 
 def utcnow():
@@ -64,7 +65,9 @@ def normalize(u, agent):
             "th": int(details.get("thinking_tokens") or 0) if isinstance(details, dict) else 0}
 
 
-def snapshot(path, agent, sid, run_id, *, quiet_seconds=0):
+def snapshot(path, agent, sid, run_id, *, quiet_seconds=0, limit=None):
+    if agent == "antigravity":
+        return _antigravity_module().snapshot(path, sid, run_id, quiet_seconds=quiet_seconds, limit=limit)
     result = {"agent": agent, "session_id": sid, "run_id": run_id,
               "source": "transcript", "complete": False, "samples": []}
     if not path or not path.is_file():
@@ -173,6 +176,16 @@ def _account_module():
             module = None
         _account_cache = module
     return _account_cache
+
+
+def _antigravity_module():
+    global _antigravity_cache
+    if _antigravity_cache is _ACCOUNT_UNSET:
+        spec = importlib.util.spec_from_file_location("madison_antigravity", Path(__file__).with_name("antigravity.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _antigravity_cache = module
+    return _antigravity_cache
 
 
 class Worker:
@@ -296,6 +309,12 @@ class Worker:
             for p in root.rglob("*.jsonl"):
                 sid = p.stem[-36:]
                 paths.setdefault(("codex-cli", sid), p)
+        # Hook-observed paths are authoritative: no guessing CLI transcript
+        # locations or attributing unrelated Gemini CLI logs to Antigravity.
+        for p in (self.directory / "antigravity").glob("*.json"):
+            record = read_json(p, {})
+            if record.get("sid") and record.get("transcript_path"):
+                paths[("antigravity", record["sid"])] = Path(record["transcript_path"])
         config = read_json(self.user_root / ".claude.json", {})
         cache = {}
         for project in config.get("projects", {}).values():
@@ -305,6 +324,7 @@ class Worker:
                 "claude_last_sessions": len(cache), "claude_stats_cache": (claude / "stats-cache.json").exists(),
                 "claude_insights_cache": (claude / "usage-data").is_dir(),
                 "codex_state_db": bool(state_dbs), "codex_sessions": len(totals),
+                "antigravity_transcripts": sum(a == "antigravity" for a, _ in paths),
                 "duplicate_transcripts": len(duplicate)}
         return paths, duplicate, totals, cache, info
 
@@ -356,6 +376,42 @@ class Worker:
             if job and job.get("kind") == "end" and self.send_end(path, job):
                 path.unlink(missing_ok=True)
 
+    def send_antigravity_event(self, path, job):
+        body = job["event"]
+        if not job.get("prepared"):
+            cwd = job.get("cwd") or ""
+            body["project"] = Path(cwd).name if cwd else ""
+            if cwd and Path(cwd).is_dir():
+                def git(*args):
+                    return subprocess.run(["git", "-C", cwd, *args], capture_output=True,
+                                          text=True, timeout=3, check=False).stdout.strip()
+                top = git("rev-parse", "--show-toplevel")
+                if top:
+                    body.update(project=Path(top).name, branch=git("branch", "--show-current"),
+                                origin=git("remote", "get-url", "origin"), subdir=git("rev-parse", "--show-prefix").rstrip("/"))
+            if body["event"] in ("turn_done", "turn_update", "session_end"):
+                transcript = Path(job["transcript_path"]) if job.get("transcript_path") else None
+                data = _antigravity_module().transcript_summary(transcript, limit=job.get("transcript_size"))
+                if body["event"] == "session_end":
+                    # The reconciliation below retains original sample hours.
+                    data.pop("tokens", None)
+                body["detail"].update(data)
+            job["prepared"] = True
+            atomic_json(path, job)
+        if not job.get("sent"):
+            self.request("/api/events", body)
+            job["sent"] = True
+            atomic_json(path, job)
+        if body["event"] == "session_end":
+            snap = snapshot(Path(job["transcript_path"]) if job.get("transcript_path") else None,
+                            "antigravity", body["session_id"], "end-" + job["id"], limit=job.get("transcript_size"))
+            snap.update(account_observed=body["detail"].get("account_observed") is True,
+                        account=body["detail"].get("account", ""))
+            result = self.request("/api/collector/reconcile", snap)
+            if result["status"] in ("active_deferred", "incomplete_source"):
+                return False
+        return True
+
     def run(self):
         self.directory.mkdir(parents=True, exist_ok=True)
         with (self.directory / "worker.lock").open("a") as lock:
@@ -363,6 +419,8 @@ class Worker:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return
+            if (self.directory / "antigravity").is_dir():
+                _antigravity_module().reap_exited(self.directory)
             for _ in range(2):
                 paths = sorted(self.queue.glob("*.json"), key=lambda p: (p.name in ("install.json", "audit.json"), p.name == "audit.json", p.name))
                 for path in paths:
@@ -372,6 +430,8 @@ class Worker:
                     try:
                         if job["kind"] == "end":
                             done = self.send_end(path, job)
+                        elif job["kind"] == "antigravity_event":
+                            done = self.send_antigravity_event(path, job)
                         elif job["kind"] == "install":
                             self.request("/api/collector/status", {"action": "installed", "version": self.release["version"]})
                             self.schedule_audit()

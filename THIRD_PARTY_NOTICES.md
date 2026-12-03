@@ -35,8 +35,9 @@ Icons used: `hard-drive`, `square-terminal`, `message-square-code`,
 
 ## Product logos
 
-`dashboard/assets/claude.webp` and `dashboard/assets/codex.webp` are the
-logos of Claude Code (Anthropic) and Codex (OpenAI). They are used only to
+`dashboard/assets/claude.webp`, `dashboard/assets/codex.webp`, and
+`dashboard/assets/antigravity.webp` are the logos of Claude Code (Anthropic),
+Codex (OpenAI), and Antigravity (Google). They are used only to
 identify which product a session belongs to and remain the trademarks of
 their respective owners; they are not covered by this repository's MIT
 license.

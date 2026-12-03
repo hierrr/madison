@@ -6,8 +6,8 @@
 #   · 터널 호스트(https://…)는 허브와 다른 망에서 보고하는 기기(이동형 노트북 등)에만
 #   · 설치를 대행하는 에이전트에게: 허브에 터널이 있어도 내부망 상주 기기는 내부망 주소를 쓰고,
 #     이 기기가 망 밖으로 나가는지 애매하면 사용자에게 확인할 것
-# 옵션: --no-codex (Codex 수집 제외)
-# Claude Code와 Codex(CLI·데스크톱 앱 공통 lifecycle hooks) 수집이 모두 기본이다.
+# 옵션: --no-codex / --no-antigravity (해당 수집 제외)
+# Claude Code·Codex·Antigravity CLI 수집이 기본이다.
 set -euo pipefail
 
 HUB=""
@@ -15,6 +15,7 @@ HUB_EXPLICIT=0
 NAME=""
 SECRET="${MADISON_ENROLL_SECRET:-}"
 WITH_CODEX=1
+WITH_ANTIGRAVITY=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --name) NAME="$2"; shift 2 ;;
@@ -22,6 +23,7 @@ while [ $# -gt 0 ]; do
     --hub) HUB="$2"; HUB_EXPLICIT=1; shift 2 ;;
     --with-codex) WITH_CODEX=1; shift ;;   # 하위호환 — 이제 기본값
     --no-codex) WITH_CODEX=0; shift ;;
+    --no-antigravity) WITH_ANTIGRAVITY=0; shift ;;
     *) echo "알 수 없는 옵션: $1" >&2; exit 1 ;;
   esac
 done
@@ -70,6 +72,7 @@ fetch() { # $1 상대경로 → $2 대상. 실패 시 대상을 건드리지 않
 # 중단한다(새 훅이 계정 규칙 없이 돌거나 구·신 파일이 섞이는 것을 막는다). fetch는 실패 시 대상을 건드리지 않는다.
 fetch account.py "$MAD_DIR/account.py" || { echo "account.py를 받지 못했습니다 — 기존 파일을 바꾸지 않고 설치를 중단합니다 (허브 연결 확인 후 재실행)" >&2; exit 1; }
 # launchd 잡의 실행 파일명 = 로그인 항목 표시 이름이므로, 잡 스크립트는 madison-* 스텁명으로 배치한다
+fetch antigravity.py "$MAD_DIR/antigravity.py"
 fetch worker.py "$MAD_DIR/worker.py"
 fetch version.json "$MAD_DIR/version.json"
 fetch report.sh "$MAD_DIR/report.sh"
@@ -306,6 +309,38 @@ PY
   note "Codex에서 /hooks를 열어 새 MADISON command hooks를 검토·신뢰해야 합니다"
 fi
 
+# ── 5a) Antigravity CLI named hooks (macOS/Linux) ──
+if [ "$WITH_ANTIGRAVITY" = "1" ] && { command -v agy >/dev/null 2>&1 || [ -x "$HOME/.local/bin/agy" ] ||
+    { [ -f "$HOME/.gemini/config/hooks.json" ] && grep -q '"madison"' "$HOME/.gemini/config/hooks.json"; }; }; then
+  AGY_CONFIG="$HOME/.gemini/config"
+  mkdir -p "$AGY_CONFIG/skills/handoff" "$AGY_CONFIG/skills/pickup"
+  ATMPL="$(mktemp)"; fetch antigravity-hooks.template.json "$ATMPL"
+  python3 - "$AGY_CONFIG/hooks.json" "$ATMPL" <<'PY'
+import json, sys, time
+from pathlib import Path
+
+path, template = map(Path, sys.argv[1:])
+doc = json.loads(path.read_text()) if path.exists() else {}
+if not isinstance(doc, dict):
+    raise ValueError("Antigravity hooks.json은 JSON 객체여야 합니다")
+wanted = json.loads(template.read_text())["madison"]
+if isinstance(doc.get("madison"), dict) and doc["madison"].get("enabled") is False:
+    wanted["enabled"] = False  # 사용자가 끈 리포터를 재설치로 다시 켜지 않는다
+if doc.get("madison") != wanted:
+    if path.exists():
+        path.with_name("hooks.json.bak-madison-" + time.strftime("%Y%m%d%H%M%S")).write_text(path.read_text())
+    doc["madison"] = wanted
+    path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
+    print("[MADISON] Antigravity CLI 훅 설치됨 (기존 named hooks 보존)")
+else:
+    print("[MADISON] Antigravity CLI 훅 이미 최신 — 변경 없음")
+PY
+  rm -f "$ATMPL"
+  cp "$SKILLS_DIR/handoff/SKILL.md" "$AGY_CONFIG/skills/handoff/SKILL.md"
+  cp "$SKILLS_DIR/pickup/SKILL.md" "$AGY_CONFIG/skills/pickup/SKILL.md"
+  note "Antigravity CLI에도 /handoff·/pickup 스킬 설치"
+fi
+
 # ── 5b) hermes 리포터 플러그인 갱신 (이미 설치된 기기만) ──
 # 최초 설치는 수동(env·토큰 기입, config 활성화 필요)이라 건드리지 않는다.
 # 코드 파일 3개만 교체하고 env·state.json·spool.jsonl(토큰·런타임 상태)은 절대 만지지 않는다.
@@ -376,7 +411,10 @@ else
 fi
 note "설치 완료. 유의사항:"
 note "  · 로컬 사용량 일회성 대조는 백그라운드 처리기가 실행합니다. 결과는 GET /api/collector/results로 확인하세요"
-note "  · 이미 열려 있는 Claude Code/Codex 세션은 재시작해야 새 훅이 적용됩니다"
+note "  · 이미 열려 있는 Claude Code/Codex/Antigravity 세션은 재시작해야 새 훅이 적용됩니다"
+if [ "$WITH_ANTIGRAVITY" = "1" ]; then
+  note "  · Antigravity는 턴 완료와 CLI 프로세스 종료를 구분합니다. 별도 권한 승인 대기 신호는 제공되지 않습니다"
+fi
 note "  · Codex CLI에서 /hooks를 열어 MADISON 훅을 신뢰하세요"
 case "$MADISON_URL" in
   https://*)

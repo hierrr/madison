@@ -16,6 +16,7 @@ STATE_OF = {
     "tool_start": "working",
     "heartbeat": "working",
     "turn_done": "awaiting_input",
+    "turn_update": "awaiting_input",  # continuation after an already-counted turn
     "idle": "awaiting_input",
     "permission_request": "needs_approval",
     "session_end": "ended",
@@ -168,10 +169,12 @@ def ingest(c, device_id: int, ev: dict) -> str:
     if frontend and not (frontend == "unknown" and known):
         sets += ["frontend=?"]; args += [frontend]
     # 로그인 계정 — 수집기가 detail.account에 싣는다(정해졌을 때만; ingest의 payload는 detail 그대로다).
-    # 정규화 결과가 비면(모르는 값·이메일도 api:도 아님) 무시해 기존 값을 지키고, 지연 도착(fresh 아님)은 세션 값을 덮지 않는다.
+    # 구형 수집기의 빈 값은 기존 값을 지킨다. account_observed=True는 명시적 조회 결과이므로
+    # 미상으로도 갱신한다. 지연 도착(fresh 아님)은 세션 값을 덮지 않는다.
     # 이벤트 자신의 값은 아래 원장 귀속(ledger_account)이 따로 쓰므로 지연 도착 이벤트도 자기 계정으로 계상된다.
     acct = accounts.normalize(payload.get("account")) if isinstance(payload, dict) else ""
-    if acct and fresh:
+    account_observed = payload.get("account_observed") is True
+    if (acct or account_observed) and fresh:
         sets += ["account=?"]; args += [acct]
     if payload.get("collection_mode"):
         sets += ["collection_mode=?"]; args += [str(payload["collection_mode"])[:20]]
@@ -197,9 +200,11 @@ def ingest(c, device_id: int, ev: dict) -> str:
         if not is_injected(payload.get("prompt")):
             sets += ["last_prompt=?", "task_summary=NULL"]
             args += [str(payload.get("prompt", ""))[:PROMPT_CAP]]
-    elif event == "turn_done":
+    elif event in ("turn_done", "turn_update"):
         # 턴 수는 에이전트 종류와 무관하게 완료 이벤트 기준으로 통일한다.
-        sets += ["turns=turns+1", "last_summary=?", "current_tool=NULL"]
+        if event == "turn_done":
+            sets += ["turns=turns+1"]
+        sets += ["last_summary=?", "current_tool=NULL"]
         args += [str(payload.get("summary", ""))[:300]]
     elif event == "idle":
         sets += ["current_tool=NULL"]
@@ -228,7 +233,7 @@ def ingest(c, device_id: int, ev: dict) -> str:
 
     # 토큰 폴드 — 수집기가 실은 세션 누적을 델타로 바꿔 시간·일 원장에 가산 (실패해도 ingest는 계속).
     # frontend는 payload가 아니라 위 UPDATE 이후 세션에 저장된 판정(ledger_key).
-    if event in ("turn_done", "session_end") and isinstance(payload.get("tokens"), dict):
+    if event in ("turn_done", "turn_update", "session_end") and isinstance(payload.get("tokens"), dict):
         try:
             sess = c.execute("SELECT project, frontend, account FROM sessions WHERE device_id=? AND agent=? AND session_id=?",
                              (device_id, agent, session_id)).fetchone()
@@ -239,7 +244,7 @@ def ingest(c, device_id: int, ev: dict) -> str:
                         frontend=fe,
                         ts_device=ts_device, ts_hub=ts_hub,
                         tokens=payload["tokens"], count_turn=(event == "turn_done"),
-                        account=tokens.ledger_account(acct, sess))
+                        account=tokens.ledger_account(acct, sess, observed=account_observed))
         except Exception:
             log.exception("token fold 실패 (device=%s session=%s)", device_id, session_id)
 

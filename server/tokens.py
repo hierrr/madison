@@ -153,11 +153,12 @@ def ledger_key(event_project, session) -> tuple[str, str]:
     return ledger_project(project, frontend), frontend
 
 
-def ledger_account(event_value, session) -> str:
+def ledger_account(event_value, session, *, observed: bool = False) -> str:
     """토큰 한 덩어리의 account — 이벤트 자신의 값 → 세션에 저장된 값 → ''(미상). 값은 accounts.normalize를 거친다
-    (구독 이메일은 소문자, API는 'api:…', 그 외는 ''). 실시간 fold·대조·시간 원장 채우기가 함께 쓰는 단일 경로."""
+    (구독 이메일은 소문자, API는 'api:…', 그 외는 ''). observed=True는 명시적 계정 조회 결과라
+    미상이어도 예전 계정으로 대체하지 않는다. 실시간 fold·대조·시간 원장 채우기의 단일 경로."""
     acct = accounts.normalize(event_value)
-    if acct:
+    if acct or observed:
         return acct
     if session is not None:
         try:
@@ -251,7 +252,7 @@ def _step(agent: str, old: dict, cum: dict, model: str) -> tuple[dict, dict]:
         # 세션 전역 카운터 — 기준점은 _session 고정 키, 델타는 실려온 모델명으로 귀속
         model_key, new_total = next(iter(cum.items()))
         return {(model or model_key): _delta(old.get(_CODEX_KEY), new_total)}, {_CODEX_KEY: new_total}
-    # Claude: 모델별 합은 한 전사본 안에서 단조증가 — 모델별 누적 카운터로 유효
+    # Claude·Antigravity: 모델별 합은 한 전사본 안에서 단조증가 — 모델별 누적 카운터로 유효
     return {m: _delta(old.get(m), v) for m, v in cum.items()}, cum
 
 
@@ -333,7 +334,7 @@ def backfill_hourly(c):
     전제: migrate는 db.conn()에서 ingest보다 먼저 돌고 BEGIN IMMEDIATE로 다른 migrate를 막으므로
     실시간 fold·다른 프로세스의 채우기와 이중 계상되지 않는다.
     재료 둘:
-      1) 토큰이 실린 turn_done/session_end 이벤트를 세션별 id 순으로 재생 — 규칙은 fold와 같다(_step·_spread).
+      1) 토큰이 실린 turn_done/turn_update/session_end 이벤트를 세션별 id 순으로 재생 — 규칙은 fold와 같다(_step·_spread).
          frontend는 세션의 현재 판정(sessions.frontend), project는 이벤트 project 또는 세션 project(ledger_key),
          account는 세션의 현재 account(ledger_account — 옛 이벤트 시점의 계정은 복원하지 않는다).
          과거 이벤트 시점의 판정과 갈릴 수 있는 경계 사례는 일 원장과의 날짜별 합 비교로 확인한다.
@@ -353,12 +354,12 @@ def backfill_hourly(c):
     # 세션별로 이벤트를 읽는다 — 읽기 커서가 열린 채 ROLLBACK TO 하지 않으려고 키 목록을 먼저 확정한다.
     keys = [tuple(r) for r in c.execute(
         "SELECT DISTINCT device_id, agent, session_id FROM events"
-        " WHERE event IN ('turn_done','session_end') AND payload LIKE '%\"tokens\"%'"
+        " WHERE event IN ('turn_done','turn_update','session_end') AND payload LIKE '%\"tokens\"%'"
         " ORDER BY device_id, agent, session_id")]
     for key in keys:
         rows = c.execute(
             "SELECT event, ts_device, ts_hub, project, payload FROM events"
-            " WHERE device_id=? AND agent=? AND session_id=? AND event IN ('turn_done','session_end')"
+            " WHERE device_id=? AND agent=? AND session_id=? AND event IN ('turn_done','turn_update','session_end')"
             " AND payload LIKE '%\"tokens\"%' ORDER BY id", key).fetchall()
         try:
             with savepoint(c, "madison_fill_session"):
@@ -413,7 +414,8 @@ def _fill_session(c, key, rows, session, state) -> int:
         last_model = model
         deltas, old = _step(key[1], old, cum, model)
         proj, fe = ledger_key(r["project"], session)
-        acct = ledger_account(None, session)
+        acct = ledger_account(payload.get("account"), session,
+                              observed=payload.get("account_observed") is True)
         hour = local_hour(r["ts_device"], r["ts_hub"])
         for m, d, turns in _spread(deltas, r["event"] == "turn_done"):
             _upsert(c, "token_hourly", "hour", hour, key[0], key[1], proj, m, fe, "events", d, turns, acct)

@@ -1,7 +1,7 @@
-"""Claude Code·Codex 구독 한도 — 허브가 직접 수집한다(외부 도구·파일 의존 없음).
+"""Claude Code·Codex·Antigravity 구독 한도 — 허브가 직접 수집한다.
 
-슬롯: 허브는 Mac mini의 이름 붙은 폴더만 수집 대상으로 읽는다 — Claude `~/.claude-<이름>`, Codex `~/.codex-<이름>`.
-기본 폴더(`~/.claude`, `~/.codex`)는 사람이 작업할 때 쓰는 로그인이라 허브 표시와 분리한다. 설정 env는 없고 폴더 자동
+Claude/Codex 슬롯: 허브는 이름 붙은 폴더만 수집 대상으로 읽는다 — Claude `~/.claude-<이름>`, Codex `~/.codex-<이름>`.
+기본 폴더(`~/.claude`, `~/.codex`)는 사람이 작업할 때 쓰는 로그인이라 허브 표시와 분리한다. 두 프로바이더의 슬롯 설정 env는 없고 폴더 자동
 탐색(`_discover`)이 유일한 메커니즘이다 — 수집 주기마다 다시 탐색한다. 슬롯 조건: Claude는 폴더 안 `.claude.json`에
 비어 있지 않은 `oauthAccount`가 있을 것(로그아웃·백업 복사본 제외), Codex는 `auth.json` 파일이 있을 것.
 슬롯 key = 폴더 정규 절대경로(NFC·normpath·끝 슬래시 없음), label = <이름>, 폴더 이름순.
@@ -23,11 +23,17 @@
   쓰인다). 슬롯별 쿨다운 10분, 로그인 자체가 끝났으면(refreshTokenExpiresAt) 실행하지 않고 "로그인 만료"로 알린다.
 - Codex: 슬롯마다 `CODEX_HOME=<폴더>`로 `codex app-server --stdio` JSON-RPC(initialize → initialized → account/rateLimits/read).
   실패하면 대체 수집 없이 그 슬롯은 마지막 성공값을 유지하고 error만 붙인다(슬롯별 백오프 동안 app-server도 다시 띄우지 않는다).
+- Antigravity: USAGE_ANTIGRAVITY=1일 때만 `agy usage --json`으로 현재 OS 통합 로그인을 조회한다.
+  독립 폴더 로그인은 지원을 확인하지 못했으므로 추측하지 않는다. 모델 호출 없이 command.data.groups의 잔여 비율을
+  사용률로 바꾼다. 조회 명령 자체의 usage(0 토큰)는 세션 토큰으로 쓰지 않는다. 이메일 미상이면 이력은 기록하지 않는다.
+  플랜은 CLI 조회 뒤 같은 계정의 읽기 전용 키체인 토큰으로 AI Code fetchLicenses의 tierDisplayName을 읽는다.
+  이 부가 조회의 실패는 한도 수집을 막지 않는다. 계정·토큰 지문별로 캐시하며 토큰 자체는 보관하지 않는다.
 - 이력: 계정이 구독 이메일인 슬롯만 usage_history·usage_plan_history에 그 이메일로 기록한다. 같은 이메일 슬롯이 둘이면 한 회차에
   이름순 첫 슬롯만 기록한다. ''·api: 계정은 기록하지 않는다.
-허브는 기본 로그인(~/.claude.json, ~/.codex/auth.json)이나 그 전사본에 기대지 않는다 — 수집은 슬롯 폴더만 쓴다.
+Claude/Codex 수집은 기본 로그인(~/.claude.json, ~/.codex/auth.json)이나 그 전사본에 기대지 않고 슬롯 폴더만 쓴다.
 한도는 계정 단위라 허브 기기 하나에서 읽으면 된다.
 """
+import base64
 import hashlib
 import http.client
 import json
@@ -36,7 +42,9 @@ import math
 import os
 import queue
 import re
+import shutil
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -55,7 +63,7 @@ from .config import CFG
 log = logging.getLogger("madison.usage")
 _STORE_KEY = "usage.snapshot"     # settings 테이블에 마지막 성공값 보존 — 허브 재시작 직후 빈 타일 방지
 
-PROVIDERS = ("claude", "codex")
+PROVIDERS = ("claude", "codex", "antigravity")
 CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1"
 CLAUDE_PROFILE_URL = "https://api.anthropic.com/api/oauth/profile"
 CLAUDE_CREDITS_URL = "https://api.anthropic.com/api/oauth/organizations/{org}/prepaid/credits"
@@ -68,10 +76,17 @@ API_SLOT_ERROR = "API 로그인 — 구독 한도 없음"
 
 _lock = threading.Lock()
 # 프로바이더별 {슬롯 key: 스냅샷}. 슬롯 key = 폴더 정규 절대경로. 스냅샷은 마지막 성공값 + error
-_snap: dict = {"claude": {}, "codex": {}}
+_snap: dict = {p: {} for p in PROVIDERS}
 # 프로바이더별 마지막 탐색 결과 [{key, label, account}] — 폴더 이름순. 수집 주기마다 갱신
-_slots: dict = {"claude": [], "codex": []}
+_slots: dict = {p: [] for p in PROVIDERS}
 CODEX_BACKOFF_SEC = 300      # Codex RPC 실패 뒤 app-server를 다시 띄우기까지 쉬는 시간 — 고장난 동안 매 분 프로세스를 반복해 띄우지 않는다
+ANTIGRAVITY_BACKOFF_SEC = 300
+ANTIGRAVITY_TIMEOUT_SEC = 40
+ANTIGRAVITY_LICENSES_HOST = "aicode.googleapis.com"
+ANTIGRAVITY_LICENSES_PATH = "/v1alpha:fetchLicenses"
+ANTIGRAVITY_PLAN_TTL = 3600
+ANTIGRAVITY_PLAN_RETRY_SEC = 600
+ANTIGRAVITY_PLAN_TIMEOUT_SEC = 10
 CLAUDE_PROFILE_TTL = 3600    # 초 — 플랜 표시명은 거의 안 바뀐다
 CLAUDE_CREDITS_TTL = 600     # 초 — 크레딧 잔액 재조회 간격
 CLAUDE_AUX_RETRY_SEC = 600   # 초 — 프로필·크레딧 조회가 실패(429 포함)한 뒤 다시 시도하기까지 쉬는 시간
@@ -139,7 +154,9 @@ def slot_account(provider: str, key: str) -> str:
 
 
 def _discover(provider: str, home=None) -> list:
-    """홈 아래 슬롯 폴더 → [{key, label, account}] (이름순). 읽는 것은 로컬 파일뿐 — 네트워크·키체인을 쓰지 않는다."""
+    """로컬 로그인 → [{key, label, account}]. Claude/Codex는 파일만, Antigravity는 공용 계정 규칙으로 찾는다."""
+    if provider == "antigravity":
+        return _discover_antigravity(home)
     prefix = SLOT_PREFIX[provider]
     ok = _claude_slot_ok if provider == "claude" else _codex_slot_ok
     home = Path(home) if home is not None else Path.home()
@@ -168,6 +185,18 @@ def _discover(provider: str, home=None) -> list:
         label = unicodedata.normalize("NFC", name[len(prefix):])
         out.append({"key": key, "label": label, "account": slot_account(provider, key)})
     return out
+
+
+def _discover_antigravity(home=None) -> list:
+    """명시적으로 켠 현재 CLI 로그인 한 개. Gemini CLI 잔존 계정을 Antigravity 계정으로 사용하지 않는다."""
+    if not CFG.usage_antigravity_enabled or not shutil.which(CFG.agy_bin):
+        return []
+    home = Path(home) if home is not None else Path.home()
+    folder = home / ".gemini" / "antigravity-cli"
+    if not folder.is_dir():
+        return []
+    account = _antigravity_account(home)
+    return [{"key": _canon(folder), "label": "Antigravity", "account": account}]
 
 
 def _rescan(provider: str) -> list:
@@ -947,6 +976,239 @@ def collect_codex(slot: dict, now=None) -> dict:
             "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(parsed["seen_at"]))}
 
 
+# ── Antigravity ───────────────────────────────────────
+
+def _antigravity_account(home=None) -> str:
+    """현재 CLI 인증 환경의 계정. 키체인 등 로컬 읽기 규칙은 collector/account.py와 공유한다."""
+    try:
+        return accounts.resolve("antigravity", os.environ, home=home, headless=False)
+    except Exception:
+        return ""
+
+
+def _antigravity_set_account(slot: dict, account: str) -> None:
+    """조회 중 로그인이 바뀌면 옛 계정의 마지막 값을 새 계정에 노출하지 않는다."""
+    with _lock:
+        slot["account"] = account
+        for current in _slots["antigravity"]:
+            if current["key"] == slot["key"]:
+                current["account"] = account
+
+
+def _antigravity_credentials() -> tuple[str, str]:
+    """Read the CLI's consumer credential. Secrets stay local and are never logged or persisted."""
+    if sys.platform != "darwin":
+        return "", ""
+    try:
+        result = subprocess.run(
+            ["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, timeout=1.5, check=False)
+        if result.returncode or len(result.stdout) > 1_048_576:
+            return "", ""
+        raw = result.stdout.strip()
+        if raw.startswith("go-keyring-base64:"):
+            raw = base64.b64decode(raw.split(":", 1)[1], validate=True).decode("utf-8")
+        credential = json.loads(raw)
+        if not isinstance(credential, dict) or credential.get("auth_method") != "consumer":
+            return "", ""
+        account = accounts.normalize(credential.get("id_token_email"))
+        token_data = credential.get("token")
+        token = token_data.get("access_token") if isinstance(token_data, dict) else None
+        if (accounts.is_subscription(account) and isinstance(token, str) and token.strip()
+                and not any(c.isspace() for c in token)):
+            return account, token
+    except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):
+        pass
+    return "", ""
+
+
+def antigravity_licenses(token: str) -> dict:
+    """AI Code's read-only license endpoint, with MADISON's own identity and no redirects.
+
+    The CLI endpoint/shape is corroborated by the quorgi-providers Antigravity adapter:
+    https://docs.rs/quorgi-providers/latest/quorgi_providers/antigravity/index.html
+    """
+    connection = http.client.HTTPSConnection(ANTIGRAVITY_LICENSES_HOST, timeout=ANTIGRAVITY_PLAN_TIMEOUT_SEC)
+    try:
+        connection.request("GET", ANTIGRAVITY_LICENSES_PATH, headers={
+            "Authorization": f"Bearer {token}", "Accept": "application/json",
+            "User-Agent": "madison-hub/usage"})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise UsageError(f"Antigravity licenses HTTP {response.status}")
+        raw = response.read(1_048_577)
+        if len(raw) > 1_048_576:
+            raise UsageError("Antigravity licenses 응답 크기 초과")
+        body = json.loads(raw)
+        if not isinstance(body, dict):
+            raise UsageError("Antigravity licenses 응답 형식 오류")
+        return body
+    except (OSError, ValueError, http.client.HTTPException):
+        raise UsageError("Antigravity licenses 조회 실패") from None
+    finally:
+        connection.close()
+
+
+def parse_antigravity_plan(body: dict) -> str:
+    """Use the provider's display name only when licenses agree; never rank guessed tiers."""
+    licenses = body.get("licenses") if isinstance(body, dict) else None
+    if not isinstance(licenses, list):
+        raise UsageError("Antigravity licenses 응답 형식 오류")
+    names = set()
+    for license in licenses:
+        name = license.get("tierDisplayName") if isinstance(license, dict) else None
+        if not isinstance(name, str) or not name.strip() or len(name) > 200:
+            return ""
+        names.add(name.strip())
+    return next(iter(names)) if len(names) == 1 else ""
+
+
+def _antigravity_plan(key: str, account: str, now: float) -> tuple[str, bool]:
+    """Best-effort plan label. Failed/stale fallback is display-only, never a new plan history row."""
+    state = _st(key)
+    cache = state.setdefault("agy_plan", {})
+    if cache.get("account") != account:
+        cache.clear()
+        cache.update(account=account, fp="", at=0.0, plan=None, failed_at=0.0)
+    if not accounts.is_subscription(account):
+        return "", False
+    try:
+        credential_account, token = _antigravity_credentials()
+        fp = _fingerprint(token) if credential_account == account and token else ""
+        if cache["fp"] != fp:
+            cache.update(fp=fp, at=0.0, plan=None, failed_at=0.0)
+        if cache["plan"] is not None and now - cache["at"] < ANTIGRAVITY_PLAN_TTL:
+            return cache["plan"], bool(cache["plan"])
+        if not (cache["failed_at"] and now - cache["failed_at"] < ANTIGRAVITY_PLAN_RETRY_SEC):
+            if not fp:
+                raise UsageError("Antigravity licenses에 사용할 현재 계정 인증 없음")
+            plan = parse_antigravity_plan(antigravity_licenses(token))
+            cache.update(at=now, plan=plan, failed_at=0.0)
+            return plan, bool(plan)
+    except Exception:
+        # Neither credential bytes, email nor HTTP body/exception text belongs in logs.
+        log.info("antigravity 플랜 조회 실패 — 한도 수집은 유지")
+        cache["failed_at"] = now
+    if cache["plan"] is not None:
+        return cache["plan"], False
+    prev = _snapshot_prev("antigravity", key, account)
+    return (str(prev.get("plan") or "") if prev else ""), False
+
+
+def antigravity_usage() -> dict:
+    """공식 읽기 전용 CLI로 조회한다. 출력·오류 원문에는 인증 정보가 있을 수 있어 외부로 내보내지 않는다."""
+    env = {**os.environ, "AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
+    try:
+        result = subprocess.run([CFG.agy_bin, "usage", "--json"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, timeout=ANTIGRAVITY_TIMEOUT_SEC, env=env)
+    except subprocess.TimeoutExpired as exc:
+        raise UsageError("agy usage 응답 시간 초과") from exc
+    except OSError as exc:
+        raise UsageError("agy usage 실행 실패 — AGY_BIN 경로 확인") from exc
+    except UnicodeError as exc:
+        raise UsageError("agy usage 응답 인코딩 오류") from exc
+    if result.returncode:
+        raise UsageError("agy usage 실패 — CLI에서 로그인 상태 확인")
+    if len(result.stdout) > 1_048_576:
+        raise UsageError("agy usage 응답 크기 초과")
+    try:
+        body = json.loads(result.stdout)
+    except (TypeError, ValueError) as exc:
+        raise UsageError("agy usage JSON 응답 오류") from exc
+    if not isinstance(body, dict):
+        raise UsageError("agy usage 응답 형식 오류")
+    return body
+
+
+def parse_antigravity(body: dict) -> list:
+    """잔여율은 0..1의 유한 숫자만 허용한다. 잘못된 응답을 0% 사용으로 바꾸지 않는다."""
+    error = "agy usage 응답에 유효한 한도가 없음"
+    if not isinstance(body, dict) or body.get("status") != "SUCCESS":
+        raise UsageError(error)
+    command = body.get("command")
+    if not isinstance(command, dict) or command.get("name") != "usage":
+        raise UsageError(error)
+    data = command.get("data")
+    groups = data.get("groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list) or not groups:
+        raise UsageError(error)
+    entries = []
+    seen = set()
+    for group_index, group in enumerate(groups):
+        if not isinstance(group, dict):
+            raise UsageError(error)
+        name, buckets = group.get("name"), group.get("buckets")
+        if not isinstance(name, str) or not name.strip() or not isinstance(buckets, list) or not buckets:
+            raise UsageError(error)
+        for bucket_index, bucket in enumerate(buckets):
+            if not isinstance(bucket, dict):
+                raise UsageError(error)
+            fraction, bucket_id = bucket.get("remaining_fraction"), bucket.get("id")
+            if (isinstance(fraction, bool) or not isinstance(fraction, (int, float))
+                    or not math.isfinite(fraction) or not 0 <= fraction <= 1
+                    or not isinstance(bucket_id, str) or not bucket_id.strip()):
+                raise UsageError(error)
+            identity = (name.strip(), bucket_id)
+            if identity in seen:
+                raise UsageError(error)
+            seen.add(identity)
+            period = bucket.get("window")
+            if not isinstance(period, str) or not period.strip():
+                raise UsageError(error)
+            period = {"weekly": "7d", "five_hour": "5h", "5_hour": "5h", "5h": "5h"}.get(period, period)
+            raw_reset = bucket.get("reset_time")
+            if raw_reset is None or (isinstance(raw_reset, str) and not raw_reset.strip()):
+                reset = None
+            else:
+                reset = to_epoch(raw_reset)
+                if reset is None or not math.isfinite(reset) or reset < 0:
+                    raise UsageError(error)
+                # 미사용 창은 epoch 0을 반환한다. 아직 초기화 시각이 없다는 뜻이며 사용률은 유효하다.
+                if reset == 0:
+                    reset = None
+            title = f"{period} {name.strip()}"
+            entries.append((title, bucket_id, (1 - fraction) * 100, reset, group_index * 100 + bucket_index))
+    counts = {}
+    for title, *_ in entries:
+        counts[title] = counts.get(title, 0) + 1
+    return [_window(title if counts[title] == 1 else f"{title} ({bucket_id})", percent, reset, order)
+            for title, bucket_id, percent, reset, order in entries]
+
+
+def collect_antigravity(slot: dict, now=None) -> dict:
+    now = time.time() if now is None else now
+    st = _st(slot["key"])
+    home = Path(slot["key"]).parent.parent
+    before = _antigravity_account(home)
+    _antigravity_set_account(slot, before)
+    if accounts.is_api(before):
+        raise UsageError(API_SLOT_ERROR)
+    if st.get("agy_account") != before:
+        st.update(rpc_until=0.0, rpc_reason="", agy_account=before)
+    suffix = f" — {ANTIGRAVITY_BACKOFF_SEC // 60}분마다 재시도"
+    if now < st["rpc_until"]:
+        raise UsageError(st["rpc_reason"] + suffix)
+    try:
+        try:
+            windows = parse_antigravity(antigravity_usage())
+            plan, plan_live = _antigravity_plan(slot["key"], before, now)
+        finally:
+            # 실패·로그아웃 도중에도 로그인 변경을 반영한다. 이전 계정 값은 보이지 않게 한다.
+            after = _antigravity_account(home)
+            if after != before:
+                _antigravity_set_account(slot, after)
+                raise UsageError("조회 중 로그인 계정 변경 — 다음 조회에서 다시 확인")
+    except UsageError as exc:
+        st.update(rpc_until=now + ANTIGRAVITY_BACKOFF_SEC, rpc_reason=str(exc))
+        raise UsageError(str(exc) + suffix) from exc
+    st.update(rpc_until=0.0, rpc_reason="")
+    return {"key": slot["key"], "label": slot["label"], "account": slot.get("account", ""),
+            "plan": plan, "plan_live": plan_live, "windows": _finish(windows, now), "extras": [], "login_ends": None,
+            "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))}
+
+
 # ── 수집 루프·스냅샷 ─────────────────────────────────
 
 def _persist():
@@ -963,7 +1225,7 @@ def _persist():
 
 
 def load_persisted():
-    """마지막 성공값 복원 + 슬롯 탐색(재시작 직후에도 타일이 바로 보이게). 두 프로바이더 모두 {폴더 key: 스냅샷}이다.
+    """마지막 성공값 복원 + 슬롯 탐색(재시작 직후에도 타일이 바로 보이게). 모든 프로바이더는 {폴더 key: 스냅샷}이다.
     이전 형식(프로바이더당 스냅샷 하나·Claude 계정 key "")은 버린다 — 값이 어느 로그인의 것인지 알 수 없다."""
     for p in PROVIDERS:
         _rescan(p)
@@ -1155,7 +1417,7 @@ def _has_history(slot: dict) -> bool:
 
 
 def history(c, days: int = 30) -> dict:
-    """한도 % 시계열 — {claude: [HistSlot, …], codex: [HistSlot, …], from, to}. 프로바이더마다 마지막 탐색 결과의
+    """한도 % 시계열 — {provider: [HistSlot, …], from, to}. 프로바이더마다 마지막 탐색 결과의
     슬롯(폴더 이름순)이 한 항목씩이고, HistSlot = {key, label, account, windows: {win: [[epoch, pct], …]},
     resets: {win: […]}, plan_changes: […]}. 슬롯의 현재 계정이 구독 이메일이면 그 이메일의 행을 읽고, 아니면
     (API·미상·계정이 바뀐 직후) 빈 시리즈다. 같은 이메일 슬롯이 둘이면 둘 다 같은 시리즈를 가리킨다.
@@ -1252,8 +1514,22 @@ def _refresh_codex_slot(slot: dict, recorded: set) -> bool:
     return False
 
 
+def _refresh_antigravity_slot(slot: dict, recorded: set) -> bool:
+    try:
+        _store_ok("antigravity", slot, collect_antigravity(slot), recorded)
+        return True
+    except UsageError as exc:
+        log.info("usage antigravity 건너뜀: %s", exc)
+        _store_error("antigravity", slot, str(exc))
+    except Exception:
+        # subprocess 예외·출력 원문은 로그에 남기지 않는다.
+        log.error("usage antigravity 내부 오류")
+        _store_error("antigravity", slot, "내부 오류 — 허브 로그 확인")
+    return False
+
+
 def refresh(providers=PROVIDERS) -> dict:
-    """주어진 프로바이더(기본 둘 다)를 한 번 수집. 매번 슬롯 폴더를 다시 탐색해 이름순으로 수집한다(한 슬롯의
+    """주어진 프로바이더(기본 전부)를 한 번 수집. 매번 슬롯 폴더를 다시 탐색해 이름순으로 수집한다(한 슬롯의
     실패가 다른 슬롯을 막지 않는다). API 로그인 슬롯은 수집·깨우기·이력을 하지 않는다. 실패한 슬롯은 마지막 성공값을
     유지하고 error만 붙인다."""
     changed = False
@@ -1265,7 +1541,8 @@ def refresh(providers=PROVIDERS) -> dict:
         slots = _rescan(name)
         changed = changed or before != [s["key"] for s in slots]
         recorded: set = set()
-        run = _refresh_claude_slot if name == "claude" else _refresh_codex_slot
+        run = {"claude": _refresh_claude_slot, "codex": _refresh_codex_slot,
+               "antigravity": _refresh_antigravity_slot}[name]
         for slot in slots:
             if accounts.is_api(slot.get("account", "")):
                 continue
@@ -1294,9 +1571,9 @@ def _slot_view(provider: str, slot: dict, d: dict | None, st: dict, now: float) 
 
 
 def snapshot() -> dict:
-    """현황 KPI용 — {claude: [Slot, …], codex: [Slot, …]} (폴더 이름순, 슬롯 없으면 빈 목록).
+    """현황 KPI용 — {provider: [Slot, …]} (폴더 이름순, 슬롯 없으면 빈 목록).
     Slot = {key(폴더 절대경로), label, account, email(구독 이메일이 아니면 ""), api, plan, windows, extras, updated,
-    error, login_ends(Codex는 None)}. 남은 시간은 조회 시점 기준으로 다시 계산한다. 아직 수집하지 못한 슬롯도
+    error, login_ends(Claude 외에는 None)}. 남은 시간은 조회 시점 기준으로 다시 계산한다. 아직 수집하지 못한 슬롯도
     error(사유 또는 "수집 전")와 함께 넣고, API 슬롯은 api=True·windows=[]·error="API 로그인 — 구독 한도 없음"이다."""
     now = time.time()
     with _lock:
@@ -1309,7 +1586,8 @@ def snapshot() -> dict:
 
 def poll_intervals() -> dict:
     """프로바이더별 수집 주기(초) — 설정에서 매번 읽는다."""
-    return {"claude": CFG.usage_poll_sec, "codex": CFG.usage_codex_poll_sec}
+    return {"claude": CFG.usage_poll_sec, "codex": CFG.usage_codex_poll_sec,
+            "antigravity": CFG.usage_antigravity_poll_sec}
 
 
 def due_providers(next_due: dict, now: float) -> list:

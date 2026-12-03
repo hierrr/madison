@@ -137,6 +137,7 @@ schtasks /Create /F /SC MINUTE /MO 5 /TN "MADISON\madison-flush" `
 Write-Host "[MADISON] 스풀 플러셔 등록 (Task Scheduler, 5분 주기)"
 
 Write-Host "[MADISON] 설치 완료 — 열려 있는 Claude Code/Codex 세션은 재시작해야 훅이 적용됩니다"
+Write-Host "[MADISON] Antigravity CLI 수집은 현재 macOS/Linux에서 지원합니다. Windows에서는 WSL의 install.sh를 사용하세요"
 if (-not $NoCodex) { Write-Host "[MADISON] Codex에서 /hooks를 열어 MADISON 훅을 검토·신뢰하세요" }
 if ($Hub -like "https://*") {
     Write-Host "[MADISON] 보고 경로: 터널 경유 ($Hub) — 허브와 같은 내부망 상주 기기라면 -Hub http://<허브IP>:8787 로 재실행해 내부망 직결 권장 (재등록 없음)"

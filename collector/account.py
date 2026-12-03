@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -72,7 +73,44 @@ def resolve(agent, environ, *, home=None, headless=False, cache_dir=None) -> str
             return normalize(_resolve_claude(environ, home, bool(headless), cache_dir))
         if agent == "codex-cli":
             return normalize(_resolve_codex(environ, home))
+        if agent == "antigravity":
+            return normalize(_resolve_antigravity(environ, home))
     except Exception:
+        pass
+    return ""
+
+
+def _resolve_antigravity(environ, home) -> str:
+    """Current Antigravity consumer identity; never reuse old Gemini CLI files.
+
+    The macOS CLI stores one credential under go-keyring's gemini/antigravity
+    service/account. Only the non-secret identity field leaves this function.
+    Other auth modes and platforms remain unknown until their format is known.
+    """
+    if _flag_on(_env(environ, "AGY_ADC_AUTH")):
+        return "api:vertex"
+    settings = _home_dir(home) / ".gemini/antigravity-cli/settings.json"
+    try:
+        config = json.loads(settings.read_text(encoding="utf-8"))
+        if isinstance(config, dict) and config.get("modelProvider") == "gemini":
+            key = _env(environ, "GEMINI_API_KEY").strip()
+            return API_PREFIX + (sha8(key) if key else "gemini")
+    except (OSError, ValueError):
+        pass
+    if sys.platform != "darwin":
+        return ""
+    try:
+        done = subprocess.run(["security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
+                              capture_output=True, text=True, timeout=1.5, check=False)
+        if done.returncode:
+            return ""
+        raw = done.stdout.strip()
+        if raw.startswith("go-keyring-base64:"):
+            raw = base64.b64decode(raw.split(":", 1)[1], validate=True).decode("utf-8")
+        credential = json.loads(raw)
+        if isinstance(credential, dict) and credential.get("auth_method") == "consumer":
+            return credential.get("id_token_email") or ""
+    except (OSError, ValueError, UnicodeError, subprocess.SubprocessError):
         pass
     return ""
 

@@ -24,8 +24,8 @@ def isolate(case, claude=(CSLOT,), codex=(XSLOT,)):
     with usage._lock:
         saved_snap = {p: dict(v) for p, v in usage._snap.items()}
         saved_slots = {p: list(v) for p, v in usage._slots.items()}
-        usage._snap.update({"claude": {}, "codex": {}})
-        usage._slots.update({"claude": [dict(x) for x in claude], "codex": [dict(x) for x in codex]})
+        usage._snap.update({p: {} for p in usage.PROVIDERS})
+        usage._slots.update({"claude": [dict(x) for x in claude], "codex": [dict(x) for x in codex], "antigravity": []})
     saved_state = usage._slot_state
     usage._slot_state = {}
 
@@ -86,7 +86,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual((snap["claude"][0]["windows"], snap["claude"][0]["updated"]), ([], ""))
         self.assertEqual([x["key"] for x in snap["codex"]], [XKEY])
         isolate(self, claude=(), codex=())
-        self.assertEqual(usage.snapshot(), {"claude": [], "codex": []})
+        self.assertEqual(usage.snapshot(), {p: [] for p in usage.PROVIDERS})
 
 
 class HistoryTests(unittest.TestCase):
@@ -1084,7 +1084,7 @@ class UsageHistoryLiveTests(unittest.TestCase):
                     "windows": {}, "resets": {}, "plan_changes": []}
         with usage._lock:
             c_acct = (usage._slots["claude"] or [{"account": ACCT["claude"]}])[0]["account"]
-        empty = {"claude": [item(CKEY, c_acct)], "codex": [item(XKEY, ACCT["codex"])]}
+        empty = {"claude": [item(CKEY, c_acct)], "codex": [item(XKEY, ACCT["codex"])], "antigravity": []}
         with mock.patch.object(hub, "_require"), mock.patch.object(hub.db, "tx"), \
                 mock.patch.object(hub.usage, "history", return_value=empty):
             return asyncio.run(hub.get_usage_history(mock.MagicMock(), 30))
@@ -1125,7 +1125,7 @@ class UsageHistoryLiveTests(unittest.TestCase):
     def test_no_slots_gives_empty_lists(self):
         isolate(self, claude=(), codex=())
         from server import app as hub
-        empty = {"claude": [], "codex": [], "from": None, "to": 1}
+        empty = {**{p: [] for p in usage.PROVIDERS}, "from": None, "to": 1}
         with mock.patch.object(hub, "_require"), mock.patch.object(hub.db, "tx"), \
                 mock.patch.object(hub.usage, "history", return_value=empty):
             h = asyncio.run(hub.get_usage_history(mock.MagicMock(), 30))
@@ -1600,8 +1600,8 @@ class CodexRpcFailureKeepsLastValueTests(unittest.TestCase):
             setattr(self, target, p.start()); self.addCleanup(p.stop)
         p = mock.patch.object(usage.db, "tx")
         p.start(); self.addCleanup(p.stop)
-        p = mock.patch.object(usage, "_discover", side_effect=lambda provider, home=None: [
-            dict(CSLOT) if provider == "claude" else dict(XSLOT)])
+        p = mock.patch.object(usage, "_discover", side_effect=lambda provider, home=None: {
+            "claude": [dict(CSLOT)], "codex": [dict(XSLOT)]}.get(provider, []))
         p.start(); self.addCleanup(p.stop)
 
     def test_rpc_failure_keeps_last_value_and_only_adds_the_error(self):
@@ -1654,8 +1654,8 @@ class CodexBackoffRefreshTests(unittest.TestCase):
         p = mock.patch.object(usage.db, "tx")
         p.start()
         self.addCleanup(p.stop)
-        p = mock.patch.object(usage, "_discover", side_effect=lambda provider, home=None: [
-            dict(CSLOT) if provider == "claude" else dict(XSLOT)])      # 실제 홈 폴더를 탐색하지 않는다
+        p = mock.patch.object(usage, "_discover", side_effect=lambda provider, home=None: {
+            "claude": [dict(CSLOT)], "codex": [dict(XSLOT)]}.get(provider, []))      # 실제 홈 폴더를 탐색하지 않는다
         p.start(); self.addCleanup(p.stop)
         usage._st(XKEY).update(rpc_until=self.NOW + 250, rpc_reason="app-server down")
 
@@ -1740,29 +1740,29 @@ class CodexRpcCommunicationTests(unittest.TestCase):
 
 class DueProvidersTests(unittest.TestCase):
     def test_empty_means_everything_due_in_providers_order(self):
-        self.assertEqual(usage.due_providers({}, 0.0), ["claude", "codex"])
+        self.assertEqual(usage.due_providers({}, 0.0), list(usage.PROVIDERS))
 
     def test_boundary_is_inclusive(self):
-        nd = {"claude": 180.0, "codex": 60.0}
+        nd = {"claude": 180.0, "codex": 60.0, "antigravity": 180.0}
         self.assertEqual(usage.due_providers(nd, 59.999), [])
         self.assertEqual(usage.due_providers(nd, 60.0), ["codex"])          # next_due <= now
         self.assertEqual(usage.due_providers(nd, 179.9), ["codex"])
-        self.assertEqual(usage.due_providers(nd, 180.0), ["claude", "codex"])
-        self.assertEqual(usage.due_providers(nd, 1e9), ["claude", "codex"])
+        self.assertEqual(usage.due_providers(nd, 180.0), list(usage.PROVIDERS))
+        self.assertEqual(usage.due_providers(nd, 1e9), list(usage.PROVIDERS))
 
     def test_only_claude_due(self):
-        self.assertEqual(usage.due_providers({"claude": 10.0, "codex": 100.0}, 10.0), ["claude"])
+        self.assertEqual(usage.due_providers({"claude": 10.0, "codex": 100.0, "antigravity": 100.0}, 10.0), ["claude"])
 
     def test_missing_key_counts_as_due(self):
-        self.assertEqual(usage.due_providers({"claude": 500.0}, 1.0), ["codex"])
+        self.assertEqual(usage.due_providers({"claude": 500.0}, 1.0), ["codex", "antigravity"])
 
 
 class PollIntervalTests(unittest.TestCase):
     def test_reads_config_each_call(self):
         with mock.patch.object(usage.CFG, "usage_poll_sec", 180), mock.patch.object(usage.CFG, "usage_codex_poll_sec", 60):
-            self.assertEqual(usage.poll_intervals(), {"claude": 180, "codex": 60})
+            self.assertEqual(usage.poll_intervals(), {"claude": 180, "codex": 60, "antigravity": 180})
         with mock.patch.object(usage.CFG, "usage_poll_sec", 300), mock.patch.object(usage.CFG, "usage_codex_poll_sec", 30):
-            self.assertEqual(usage.poll_intervals(), {"claude": 300, "codex": 30})
+            self.assertEqual(usage.poll_intervals(), {"claude": 300, "codex": 30, "antigravity": 180})
 
 
 class CodexPollConfigTests(unittest.TestCase):
@@ -1812,8 +1812,8 @@ class RefreshProvidersTests(unittest.TestCase):
         p = mock.patch.object(usage.db, "tx")
         p.start()
         self.addCleanup(p.stop)
-        p = mock.patch.object(usage, "_discover", side_effect=lambda provider, home=None: [
-            dict(CSLOT) if provider == "claude" else dict(XSLOT)])      # 실제 홈 폴더를 탐색하지 않는다
+        p = mock.patch.object(usage, "_discover", side_effect=lambda provider, home=None: {
+            "claude": [dict(CSLOT)], "codex": [dict(XSLOT)]}.get(provider, []))      # 실제 홈 폴더를 탐색하지 않는다
         p.start(); self.addCleanup(p.stop)
 
     def codex_data(self):
@@ -1881,7 +1881,7 @@ class LoopScheduleTests(unittest.TestCase):
         p = mock.patch.object(usage, "load_persisted")
         p.start()
         self.addCleanup(p.stop)
-        for attr, val in (("usage_poll_sec", 180), ("usage_codex_poll_sec", 60)):
+        for attr, val in (("usage_poll_sec", 180), ("usage_codex_poll_sec", 60), ("usage_antigravity_poll_sec", 180)):
             p = mock.patch.object(usage.CFG, attr, val)
             p.start()
             self.addCleanup(p.stop)
@@ -1907,20 +1907,20 @@ class LoopScheduleTests(unittest.TestCase):
     def test_codex_every_60_claude_every_180(self):
         self.run_loop(7)
         self.assertEqual(self.calls, [
-            (0.0, ("claude", "codex")), (60.0, ("codex",)), (120.0, ("codex",)),
-            (180.0, ("claude", "codex")), (240.0, ("codex",)), (300.0, ("codex",)), (360.0, ("claude", "codex"))])
+            (0.0, ("claude", "codex", "antigravity")), (60.0, ("codex",)), (120.0, ("codex",)),
+            (180.0, ("claude", "codex", "antigravity")), (240.0, ("codex",)), (300.0, ("codex",)), (360.0, ("claude", "codex", "antigravity"))])
         self.assertEqual(self.sleeps, [60.0] * 7)
 
     def test_first_iteration_collects_both_and_loads_persisted_first(self):
         self.run_loop(1)
-        self.assertEqual(self.calls, [(0.0, ("claude", "codex"))])
+        self.assertEqual(self.calls, [(0.0, ("claude", "codex", "antigravity"))])
         usage.load_persisted.assert_called_once_with()
         self.assertFalse(hasattr(usage, "adopt_legacy_history"))      # 기본 로그인 이력 편입은 없다
 
     def test_slow_refresh_does_not_drift_the_schedule(self):
         self.run_loop(7, refresh_cost=20.0)
         self.assertEqual([c[0] for c in self.calls], [0.0, 60.0, 120.0, 180.0, 240.0, 300.0, 360.0])
-        self.assertEqual([c[1] for c in self.calls][3], ("claude", "codex"))
+        self.assertEqual([c[1] for c in self.calls][3], ("claude", "codex", "antigravity"))
         self.assertEqual(self.sleeps, [40.0] * 7)          # 60 - 20: 시도 시작 기준
 
     def test_refresh_slower_than_interval_runs_again_immediately(self):

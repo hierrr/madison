@@ -1,0 +1,44 @@
+{
+  "madison": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 \"$HOME/.claude/madison/antigravity.py\" hook SessionStart",
+        "timeout": 3
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 \"$HOME/.claude/madison/antigravity.py\" hook PreInvocation",
+        "timeout": 3
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$HOME/.claude/madison/antigravity.py\" hook PostToolUse",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python3 \"$HOME/.claude/madison/antigravity.py\" hook PostInvocation",
+        "timeout": 3
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 \"$HOME/.claude/madison/antigravity.py\" hook Stop",
+        "timeout": 3
+      }
+    ]
+  }
+}

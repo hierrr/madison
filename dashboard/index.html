@@ -28,6 +28,7 @@
     --jandi-1: #9be9a8; --jandi-2: #40c463; --jandi-3: #30a14e; --jandi-4: #216e39;
     --agent-claude: #C15F3C;   /* 에이전트 브랜드 색 */
     --agent-codex: #3366CC;
+    --agent-antigravity: #33a752;
     --agent-hermes: #FFBF00;  /* hermes 자체 UI 액센트 색 */
     --sans: system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
     --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
@@ -285,6 +286,7 @@
   .agent { font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.05em; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--line-2); color: var(--ink-2); flex: none; }
   .agent.cc { color: var(--agent-claude); border-color: var(--agent-claude); }
   .agent.cx { color: var(--agent-codex); border-color: var(--agent-codex); }
+  .agent.ag { color: var(--agent-antigravity); border-color: var(--agent-antigravity); }
   .agent.hm { color: var(--agent-hermes); border-color: var(--agent-hermes); }
   /* 아이콘은 전부 Lucide(ISC, THIRD_PARTY_NOTICES.md) — 원본 SVG 파일을 assets/lucide/에 두고 CSS mask로 그린다.
      색은 currentColor(라이트·다크 공통), .dim은 --ink-3 보조색. 글리프(⎇ ◀ ▶ ✓ →)·인라인 path 사용 금지 (2026-10-01 통일).
@@ -705,6 +707,7 @@
         <button data-a="" class="on">전체</button>
         <button data-a="claude-code">Claude</button>
         <button data-a="codex-cli">Codex</button>
+        <button data-a="antigravity">Antigravity</button>
       </div>
       <span class="filters" id="uDevs" role="group" aria-label="기기 필터 (다중 선택 — 없으면 전체)"></span>
       <label class="dim" style="font-size:12.5px;display:inline-flex;align-items:center;gap:5px">
@@ -839,17 +842,26 @@
     }).join('');
   }
 
+  // 에이전트 표시 정보 — 세션·필터·토큰 패널에서 같은 이름과 아이콘을 쓴다.
+  var AGENTS = {
+    'claude-code': { name: 'Claude', provider: 'CLAUDE', cls: 'cc', icon: 'claude.webp', resume: 'claude --resume <해시>' },
+    'codex-cli': { name: 'Codex', provider: 'CODEX', cls: 'cx', icon: 'codex.webp', resume: 'codex resume <해시>' },
+    antigravity: { name: 'Antigravity', provider: 'ANTIGRAVITY', cls: 'ag', icon: 'antigravity.webp', resume: 'agy --conversation <해시>' },
+    hermes: { name: 'Hermes', provider: 'HERMES', cls: 'hm', icon: 'hermes.svg' }
+  };
+  function agentInfo(a) { return Object.prototype.hasOwnProperty.call(AGENTS, a) ? AGENTS[a] : {}; }
+  function agentName(a) { return agentInfo(a).name || String(a || 'Unknown'); }
   // 주의필요 행은 라벨이 길어 내용을 가리므로 아이콘으로 대체 (2026-09-10)
   function agentIconFile(a) {
-    return a === 'claude-code' ? 'claude.webp' : a === 'hermes' ? 'hermes.svg' : 'codex.webp';
+    return agentInfo(a).icon || 'lucide/square-terminal.svg';
   }
 
   // CLI/앱/자동 실행 라벨 — 모르는 구형 수집값을 임의로 CLI로 단정하지 않는다.
   function provCls(a) {
-    return a === 'claude-code' ? 'cc' : a === 'hermes' ? 'hm' : 'cx';
+    return agentInfo(a).cls || '';
   }
 
-  function agentProvider(a) { return a === 'claude-code' ? 'CLAUDE' : a === 'hermes' ? 'HERMES' : 'CODEX'; }
+  function agentProvider(a) { return agentInfo(a).provider || String(a || 'Unknown').toUpperCase(); }
   function agentLabel(s) {
     var provider = agentProvider(s.agent);
     // hermes의 frontend는 플랫폼명(telegram/discord/cron …)이라 그대로 보여준다.
@@ -890,7 +902,8 @@
     if (s.unconfirmed) task += ' <b>· 마지막 신호 ' + age(s.seen_min) + '</b>';
     var taskTitle = s.last_summary ? ' title="마지막 응답: ' + esc(s.last_summary) + '"' : '';
     var sidShort = esc((s.session_id || '').slice(0, 8));
-    var resumeHint = s.agent === 'claude-code' ? 'claude --resume <해시>' : 'codex resume <해시>';
+    var resumeHint = agentInfo(s.agent).resume;
+    var copyHint = '세션 해시' + (resumeHint ? ' — ' + (s.device || '') + '에서 ' + resumeHint + '로 열람' : '');
     return '<article class="card' + (s.unconfirmed ? ' unconf' : '') + '" data-state="' + esc(s.state) + '"' +
       ' data-att="' + ((s.state === 'needs_approval' || s.state === 'awaiting_input') && !s.unconfirmed ? 1 : 0) + '"' +
       ' data-unconf="' + (s.unconfirmed ? 1 : 0) + '">' +
@@ -900,7 +913,7 @@
         (bgN > 0 ? '<span class="seg bgt on" title="백그라운드 ' + bgN + '개"></span>' : '') +
       '</div><div class="cbody">' +
       '<div class="row1">' +
-      '<span class="agent ' + agentCls + '">' + aLabel + '</span>' +
+      '<span class="agent ' + agentCls + '">' + esc(aLabel) + '</span>' +
       (s.session_name ? '<span class="sname" title="' + esc(s.session_name) + '"><i class="ico ico-message-square-code dim"></i>' + esc(s.session_name) + '</span>' : '') +
       '<span class="proj"><i class="ico ico-folder-open dim"></i>' + nameOr(s.project) + '</span>' +
       (s.branch ? '<span class="branch"><i class="ico ico-git-branch"></i>' + esc(s.branch) + '</span>' : '') +
@@ -917,7 +930,7 @@
       '<span>' + s.turns + '턴</span>' +
       '<span>' + age(s.seen_min) + '</span>' +
       '<span class="sid">' + sidShort + '</span>' +
-      '<button class="copy" data-copy="' + esc(s.session_id) + '" title="세션 해시 — ' + esc(s.device) + '에서 ' + resumeHint + '로 열람">hash 복사</button>' +
+      '<button class="copy" data-copy="' + esc(s.session_id) + '" title="' + esc(copyHint) + '">hash 복사</button>' +
       (s.partial ? '<span class="badge partial">구형 수집</span>' : '') +
       (s.state !== 'ended'
         ? '<button class="copy act-danger" data-endsession="1" data-device="' + esc(s.device) + '"' +
@@ -992,13 +1005,13 @@
     var credits = extras.find(function (x) { return x.title === 'Credits'; });
     return (resets ? resetCreditRows(resets) : '') + (credits ? creditRow(credits) : '');
   }
-  // 프로바이더(claude·codex) 계정 목록 정규화 — 새 서버는 배열, 옛 서버는 객체 하나(key '')·null, 없으면 []
+  // 프로바이더 계정 목록 정규화 — 새 서버는 배열, 옛 서버는 객체 하나(key '')·null, 없으면 []
   function provAccounts(c) {
     if (Array.isArray(c)) return c;
     return c && typeof c === 'object' ? [Object.assign({ key: '', label: '' }, c)] : [];
   }
-  // 프로바이더 순서 = 타일·한도 패널 표시 순서 (Claude 계정들 → Codex 계정들)
-  var PROVS = [{ id: 'claude', name: 'Claude' }, { id: 'codex', name: 'Codex' }];
+  // 프로바이더 순서 = 타일·한도 패널 표시 순서
+  var PROVS = [{ id: 'claude', name: 'Claude' }, { id: 'codex', name: 'Codex' }, { id: 'antigravity', name: 'Antigravity' }];
   // 프로바이더 제목(로고 제외, 이스케이프 완료 HTML) — 현황 타일과 사용량 한도 패널이 같이 쓴다.
   //   타일(panel=false): "<이름> · <플랜>", 이름이 없으면 프로바이더 이름 ("Claude · Ultra")
   //   패널(panel=true):  "<프로바이더> · <이름> · <플랜>", 이름이 없으면 "<프로바이더> · <플랜>"
@@ -1098,11 +1111,12 @@
     if (rows._html !== html) { rows._html = html; rows.innerHTML = html; }   // 같은 내용이면 다시 그리지 않는다 — 호버 중인 요소 보존
   }
   function renderUsage(u) {
-    // 사용량 탭이 참조하는 스냅샷은 정규화해 둔다(두 프로바이더 모두 항상 배열)
-    LAST_USAGE = u ? { claude: provAccounts(u.claude), codex: provAccounts(u.codex) } : null;
+    // 사용량 탭이 참조하는 스냅샷은 모든 프로바이더를 배열로 정규화한다.
+    LAST_USAGE = u ? {} : null;
+    if (u) PROVS.forEach(function (pv) { LAST_USAGE[pv.id] = provAccounts(u[pv.id]); });
     syncUsageResets(LAST_USAGE);  // 사용량 탭도 같은 현재 스냅샷으로 갱신(별도 조회·캐시 없음)
     var kpis = document.getElementById('kpis');
-    // 사용량 타일 = 계정마다 하나, 순서는 Claude 계정들 → Codex 계정들. 계정이 없으면 타일도 없다(열 수는 CSS auto-fit이 정한다).
+    // 사용량 타일 = 계정마다 하나, PROVS 순서. 계정이 없으면 타일도 없다(열 수는 CSS auto-fit이 정한다).
     var want = [];
     PROVS.forEach(function (pv) {
       (LAST_USAGE ? LAST_USAGE[pv.id] : []).forEach(function (a) { want.push({ prov: pv.id, d: a }); });
@@ -1283,7 +1297,7 @@
   }
 
   function renderFeed(items) {
-    var map = { session_start: 'life', prompt: 'life', turn_done: 'stop', idle: 'stop', permission_request: 'noti', session_end: '' };
+    var map = { session_start: 'life', prompt: 'life', turn_done: 'stop', turn_update: 'stop', idle: 'stop', permission_request: 'noti', session_end: '' };
     items = items.filter(function (e) { return e.frontend !== 'auto'; });
     document.getElementById('feed').innerHTML = items.slice(0, 14).map(function (e) {
       var t = new Date(e.ts.indexOf('Z') > -1 ? e.ts : e.ts + 'Z');
@@ -1447,7 +1461,7 @@
   function hfCls(status) { return 'hf-' + esc(String(status || '')).replace(/_/g, '-'); }
   // 이벤트 유형 색: 생명주기=파랑, 완료/유휴=노랑, 승인요청=빨강 (현황 피드와 동일 체계)
   var EVENT_CLS = { session_start: 'life', prompt: 'life', tool_start: '', heartbeat: '',
-    turn_done: 'stop', idle: 'stop', permission_request: 'noti', session_end: '' };
+    turn_done: 'stop', turn_update: 'stop', idle: 'stop', permission_request: 'noti', session_end: '' };
 
   var EF = { device: '', project: '', days: '0' };   // 이벤트 탭 필터
   function renderEvents() {
@@ -1457,7 +1471,7 @@
       return '<tr><td class="mono dim">#' + e2.id + '</td>' +
         '<td class="mono dim">' + fmtTs(e2.ts) + '</td>' +
         '<td class="mono">' + esc(e2.device) + '</td>' +
-        '<td><span class="agent ' + provCls(e2.agent) + '">' + agentLabel(e2) + '</span></td>' +
+        '<td><span class="agent ' + provCls(e2.agent) + '">' + esc(agentLabel(e2)) + '</span></td>' +
         '<td><span class="ev ' + (EVENT_CLS[e2.event] || '') + '">' + esc(e2.event) + '</span></td>' +
         '<td class="mono">' + esc(e2.project || '') + '</td>' +
         '<td class="mono dim">' + (e2.sid_num != null ? '#' + e2.sid_num : '') + '</td>' +
@@ -1527,7 +1541,7 @@
   // 에이전트 필터 — 상태 필터의 '종료 전체 + 사유 들여쓰기'와 같은 꼴(2026-10-16 사용자 지정):
   // 에이전트마다 '<에이전트> 전체'(값 'agent') 아래 그 에이전트의 프런트엔드를 접두어 없이 들여쓴다(값 'agent|frontend', '-'는 미기록).
   // 선택지는 서버 facet에 실제로 있는 (agent, frontend) 쌍만.
-  var AGENT_ORDER = ['claude-code', 'codex-cli', 'hermes'];
+  var AGENT_ORDER = ['claude-code', 'codex-cli', 'antigravity', 'hermes'];
   var FE_ORDER = ['cli', 'app', 'ide', 'auto'];
   function agentSubLabel(agent, fe) {
     if (!fe || fe === '-') return '(미기록)';
@@ -1551,7 +1565,7 @@
         if (iy < 0) iy = y === '-' ? FE_ORDER.length + 1 : FE_ORDER.length;
         return ix - iy || x.localeCompare(y);
       });
-      return opt(a, agentProvider(a) + ' 전체') + fes.map(function (fe) {
+      return opt(a, esc(agentProvider(a)) + ' 전체') + fes.map(function (fe) {
         return opt(a + '|' + fe, '\u00a0\u00a0\u00a0\u00a0' + esc(agentSubLabel(a, fe)));
       }).join('');
     }).join('');
@@ -1865,7 +1879,7 @@
         ' data-agent="' + esc(s.agent) + '" data-sid="' + esc(s.session_id) + '">' +
         '<td class="mono dim">#' + (s.row_id != null ? s.row_id : '') + '</td>' +
         '<td class="mono">' + esc(s.device) + '</td>' +
-        '<td><span class="agent ' + provCls(s.agent) + '">' + agentLabel(s) + '</span></td>' +
+        '<td><span class="agent ' + provCls(s.agent) + '">' + esc(agentLabel(s)) + '</span></td>' +
         '<td class="mono">' + nameOr(s.project) + '</td>' +
         '<td class="wrapcell">' + markTerms(String(work).slice(0, 160), AF.q) + matchLine(s.match, AF.q) + '</td>' +
         '<td>' + sessDot(s) + esc(STATE_LABEL[s.state] || s.state) + (s.unconfirmed ? ' <span class="dim">· 신호 없음</span>' : '') +
@@ -1993,7 +2007,7 @@
       return '<tr><td class="mono dim">#' + (s.row_id != null ? s.row_id : '') + '</td>' +
         '<td class="mono">' + esc(s.device) + '</td>' +
         '<td><span class="agent ' + provCls(s.agent) + '">' +
-        agentLabel(s) + '</span></td>' +
+        esc(agentLabel(s)) + '</span></td>' +
         '<td class="mono">' + nameOr(s.project) + (s.branch ? ' <span class="dim"><i class="ico ico-git-branch"></i>' + esc(s.branch) + '</span>' : '') + '</td>' +
         '<td class="wrapcell">' + markTerms(String(work).slice(0, 160), f.q) + hit + '</td>' +
         '<td>' + sessDot(s) + esc(STATE_LABEL[s.state] || s.state) + (s.unconfirmed ? ' <span class="dim">· 신호 없음</span>' : '') + (s.end_reason ? ' <span class="dim">· ' + reasonLabel(s.end_reason) + '</span>' : '') + '</td>' +
@@ -2547,8 +2561,6 @@
     ];
     // 기간 '전체'의 시작일은 전체 응답 기준으로 맞춘다 (에이전트마다 첫 기록일이 달라 축이 어긋나는 것 방지)
     var startDay = tok.days && tok.days.length ? tok.days[0].day : null;
-    // 에이전트 표시명 — 토큰 패널 제목과 에이전트별 막대가 같이 쓴다 (로고는 공용 agentIconFile)
-    function agentName(a) { return a === 'claude-code' ? 'Claude' : a === 'codex-cli' ? 'Codex' : a; }
     function tokPanel(agent, series) {
       var st = tokenStacks(series, segs, startDay);
       var head = agent ? '<img class="picon" src="/assets/' + agentIconFile(agent) + '" alt="">' + esc(agentName(agent)) + ' ' : '';
@@ -2556,14 +2568,14 @@
     }
     var sba = tok.series_by_agent || {};
     var agents = Object.keys(sba).sort(function (a, b) {
-      var ia = ['claude-code', 'codex-cli'].indexOf(a), ib = ['claude-code', 'codex-cli'].indexOf(b);
-      if (ia < 0) ia = 2;
-      if (ib < 0) ib = 2;
+      var ia = AGENT_ORDER.indexOf(a), ib = AGENT_ORDER.indexOf(b);
+      if (ia < 0) ia = AGENT_ORDER.length;
+      if (ib < 0) ib = AGENT_ORDER.length;
       return ia - ib || (a < b ? -1 : a > b ? 1 : 0);
     });
     // 구 서버(series_by_agent 없음)면 전체 합산 패널 하나
     var tokPanels = agents.length ? agents.map(function (a) { return tokPanel(a, sba[a]); }).join('') : tokPanel('', tok);
-    document.getElementById('usageMain').innerHTML = provPanels('claude') + provPanels('codex') + tokPanels;
+    document.getElementById('usageMain').innerHTML = PROVS.map(function (pv) { return provPanels(pv.id); }).join('') + tokPanels;
     document.getElementById('usageRail').innerHTML =
       panel('합계', 'var(--lg-green)',
         '<div class="mstat-grid">' + stat('input', fmtTok(t.input)) + stat('output', fmtTok(t.output)) +

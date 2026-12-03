@@ -1,6 +1,6 @@
 """일일/주간/월간 업무 리포트 + 사용 메트릭.
 
-일일: events(prompt/turn_done)를 프로젝트 → 세션 → 턴(지시·응답 짝)으로 묶어 업무일지 마크다운으로 요약한다.
+일일: events(prompt/turn_done/turn_update)를 프로젝트 → 세션 → 턴(지시·응답 짝)으로 묶어 업무일지 마크다운으로 요약한다.
 주간·월간: 저장된 **일일 업무일지**를 재료로 종합한다 — 원본 로그를 다시 읽지 않는다. 기간이 길수록
 로그가 상한을 넘겨 뒷부분이 통째로 잘리던 문제가 없어지고, 일일에서 정한 서비스·주제 이름이 그대로 이어진다.
 에이전트 사용 메트릭(세션·턴·활동시간·시간대·잔디)도 여기서 집계한다.
@@ -300,15 +300,16 @@ def gather(c, range_, day):
                  f" AND s.agent=e.agent AND s.session_id=e.session_id"
                  f" AND s.project IN ({','.join('?' * len(excl))}))" if excl else "")
     rows = c.execute(
-        f"SELECT e.project, e.event, e.session_id, e.device_id, e.payload, e.origin, d.name AS device,"
+        f"SELECT e.project, e.event, e.agent, e.session_id, e.device_id, e.payload, e.origin, d.name AS device,"
         f" strftime('%m/%d %H:%M', e.ts_hub, 'localtime') AS t"
         f" FROM events e LEFT JOIN devices d ON d.id=e.device_id"
-        f" WHERE e.event IN ('prompt','turn_done')"
+        f" WHERE e.event IN ('prompt','turn_done','turn_update')"
         f"   AND COALESCE(e.project,'') NOT IN ({','.join('?' * len(skip))})"
         f"{sess_excl}"
         f"   AND {pred} AND {NOT_AUTO} ORDER BY e.ts_hub, e.id",
         skip + excl + _params(range_, day)).fetchall()
     proj = {}
+    identified_turns = {}
     for r in rows:
         p = proj.setdefault(r["project"], {"sess": {}, "turns": 0, "repo": False})
         p["repo"] = p["repo"] or bool(r["origin"])
@@ -318,6 +319,22 @@ def gather(c, range_, day):
              "start": r["t"], "end": r["t"], "turns": []})
         s["end"] = r["t"]
         pl = json.loads(r["payload"] or "{}")
+        turn_id = pl.get("turn_id")
+        turn_key = (r["device_id"], r["agent"], r["session_id"], turn_id) if isinstance(turn_id, str) and turn_id else None
+        if r["event"] == "turn_update":
+            # A forced continuation updates the original response, without adding
+            # another user turn or attaching it to a newer prompt.
+            target = identified_turns.get(turn_key)
+            if target is None and turn_key is not None:
+                # The original turn may belong to yesterday. Keep today's final
+                # result as response-only material, without another completed turn.
+                target = {"prompts": [], "notes": [], "response": None}
+                s["turns"].append(target)
+                identified_turns[turn_key] = target
+            if target is not None:
+                resp = mask_excluded((pl.get("summary") or "").strip())
+                target["response"] = clip(resp if _real_response(resp) else "", RESPONSE_CLIP, RESPONSE_TAIL)
+            continue
         cur = s["turns"][-1] if s["turns"] and s["turns"][-1]["response"] is None else None
         if r["event"] == "prompt":
             t = mask_excluded((pl.get("prompt") or "").strip())
@@ -348,6 +365,8 @@ def gather(c, range_, day):
                 cur = {"prompts": [], "notes": [], "response": None}
                 s["turns"].append(cur)
             cur["response"] = clip(resp, RESPONSE_CLIP, RESPONSE_TAIL)
+        if turn_key is not None and cur is not None:
+            identified_turns[turn_key] = cur
     out = {}
     n = 0
     for name, p in proj.items():
@@ -852,7 +871,7 @@ def last_event_at(c, day):
 def last_event_in(c, range_, day):
     """기간 안 사람 세션의 마지막 지시·응답 시각(UTC ISO). 없으면 None."""
     return c.execute(
-        f"SELECT MAX(ts_hub) m FROM events e WHERE event IN ('prompt','turn_done')"
+        f"SELECT MAX(ts_hub) m FROM events e WHERE event IN ('prompt','turn_done','turn_update')"
         f" AND {_pred(range_)} AND {NOT_AUTO}", _params(range_, day)).fetchone()["m"]
 
 

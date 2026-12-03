@@ -372,6 +372,10 @@ class CollectorTests(unittest.TestCase):
             settings_path.write_text(json.dumps({"hooks": {"SessionEnd": [{"hooks": [
                 {"type": "command", "command": "~/.claude/madison/report.sh session_end 2>/dev/null || true", "statusMessage": "keep"},
                 {"type": "command", "command": "custom-end", "timeout": 4}]}]}}))
+            agy_hooks = home / ".gemini/config/hooks.json"
+            agy_hooks.parent.mkdir(parents=True)
+            agy_hooks.write_text(json.dumps({"custom": {"Stop": [{"command": "custom-stop"}]},
+                                              "madison": {"enabled": False, "Stop": []}}))
 
             env = self.base_env()
             env.update({"HOME": str(home), "PATH": f"{bindir}:{env['PATH']}"})
@@ -403,9 +407,17 @@ class CollectorTests(unittest.TestCase):
             self.assertTrue((mad / "worker.py").exists())
             self.assertTrue((mad / "pending/install.json").exists())
             self.assertIn("WatchPaths", (la_dir / "dev.madison.flush.plist").read_text())
+            antigravity = json.loads(agy_hooks.read_text())
+            self.assertEqual(antigravity["custom"], {"Stop": [{"command": "custom-stop"}]})
+            self.assertIs(antigravity["madison"]["enabled"], False)
+            self.assertNotIn("PreToolUse", antigravity["madison"])
+            self.assertNotIn("SessionEnd", antigravity["madison"])
+            self.assertEqual(len(antigravity["madison"]["PreInvocation"]), 1)
+            self.assertTrue((mad / "antigravity.py").exists())
 
             for skill in ("handoff", "pickup"):
                 self.assertTrue((home / ".codex" / "skills" / skill / "SKILL.md").exists(), skill)
+                self.assertTrue((home / ".gemini/config/skills" / skill / "SKILL.md").exists(), skill)
 
     def test_installer_defaults_hub_from_env(self):
         # 등록된 기기에서 --hub 없이 재실행하면 env의 MADISON_URL을 쓴다 (placeholder로 가지 않음)

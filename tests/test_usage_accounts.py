@@ -88,8 +88,8 @@ class AccountsBase(unittest.TestCase):
         with usage._lock:
             saved_snap = {k: dict(v) for k, v in usage._snap.items()}
             saved_slots = {k: list(v) for k, v in usage._slots.items()}
-            usage._snap.update({"claude": {}, "codex": {}})
-            usage._slots.update({"claude": [], "codex": []})
+            usage._snap.update({p: {} for p in usage.PROVIDERS})
+            usage._slots.update({p: [] for p in usage.PROVIDERS})
         saved_state = usage._slot_state
         usage._slot_state = {}
         self.addCleanup(self._restore, saved_snap, saved_slots, saved_state)
@@ -907,7 +907,7 @@ class HistoryByAccountTests(AccountsBase):
         usage.record_history(self.conn, "codex", [self.win("7d", 33)], ts=iso(-600), account=CAROL)
         self.set_slots([SLOT_A, SLOT_B], [slot("codex", "/home/u/.codex-x", CAROL)])
         h = usage.history(self.conn, days=7)
-        self.assertEqual(set(h), {"claude", "codex", "from", "to"})
+        self.assertEqual(set(h), {*usage.PROVIDERS, "from", "to"})
         self.assertEqual([a["key"] for a in h["claude"]], [A_KEY, B_KEY])
         self.assertEqual([a["label"] for a in h["claude"]], ["a", "b"])
         self.assertEqual([a["account"] for a in h["claude"]], [ALICE, BOB])
@@ -1005,7 +1005,7 @@ class SnapshotContractTests(AccountsBase):
             usage._snap[provider][key] = d
 
     def test_empty_when_no_slots(self):
-        self.assertEqual(usage.snapshot(), {"claude": [], "codex": []})
+        self.assertEqual(usage.snapshot(), {p: [] for p in usage.PROVIDERS})
 
     def test_uncollected_slots_are_listed_with_reason(self):
         self.set_slots([SLOT_A], [slot("codex", "/home/u/.codex-x", BOB)])
@@ -1118,7 +1118,7 @@ class PersistTests(AccountsBase):
             usage._snap["codex"] = {x: self.snap("Plus", 2, CAROL), "/home/u/.codex-gone": self.snap("Gone", 9)}
         usage._persist()
         data = self.saved()
-        self.assertEqual(set(data), {"claude", "codex"})
+        self.assertEqual(set(data), set(usage.PROVIDERS))
         self.assertEqual(set(data["claude"]), {a})
         self.assertEqual(set(data["codex"]), {x})
         self.assertNotIn("Gone", json.dumps(data))
@@ -1131,8 +1131,8 @@ class PersistTests(AccountsBase):
             usage._snap["codex"] = {x: self.snap("Plus", 2, CAROL)}
         usage._persist()
         with usage._lock:
-            usage._snap.update({"claude": {}, "codex": {}})
-            usage._slots.update({"claude": [], "codex": []})
+            usage._snap.update({p: {} for p in usage.PROVIDERS})
+            usage._slots.update({p: [] for p in usage.PROVIDERS})
         usage.load_persisted()
         s = usage.snapshot()
         self.assertEqual([(i["key"], i["plan"], i["windows"][0]["pct"]) for i in s["claude"]], [(a, "Max", 1)])
@@ -1146,7 +1146,7 @@ class PersistTests(AccountsBase):
                        {"claude": {"": old_flat, a: "str"}, "codex": {"plan": "Plus", "windows": []}}):
             self.stored(stored)
             with usage._lock:
-                usage._snap.update({"claude": {}, "codex": {}})
+                usage._snap.update({p: {} for p in usage.PROVIDERS})
             usage.load_persisted()
             self.assertEqual((usage._snap["claude"], usage._snap["codex"]), ({}, {}), stored)
             s = usage.snapshot()
@@ -1518,11 +1518,11 @@ class HubSurfaceTests(unittest.TestCase):
 
     def test_state_kpi_usage_is_the_snapshot_shape(self):
         # /api/state의 kpi.usage는 usage.snapshot() 그대로 — {"claude": [Slot], "codex": [Slot]}
-        with mock.patch.object(usage, "_slots", {"claude": [dict(SLOT_A)], "codex": []}), \
-                mock.patch.object(usage, "_snap", {"claude": {}, "codex": {}}), \
+        with mock.patch.object(usage, "_slots", {"claude": [dict(SLOT_A)], "codex": [], "antigravity": []}), \
+                mock.patch.object(usage, "_snap", {p: {} for p in usage.PROVIDERS}), \
                 mock.patch.object(usage, "_slot_state", {}):
             snap = usage.snapshot()
-        self.assertEqual(set(snap), {"claude", "codex"})
+        self.assertEqual(set(snap), set(usage.PROVIDERS))
         self.assertEqual((len(snap["claude"]), snap["codex"]), (1, []))
 
 

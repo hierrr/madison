@@ -137,6 +137,31 @@ push a piece of work from one machine to another without walking over to it.
   chart hidden rather than left empty. A folder whose read fails keeps its last values
   and shows the error with the login command to run; there is no fallback source.
   Limit history is stored per account email.
+- **Antigravity** — macOS/Linux collectors track CLI sessions, prompts, completed
+  turns, model names, and per-model input/output/cache tokens. The dashboard uses
+  the Antigravity logo and `#33a752`. Hooks live in `~/.gemini/config/hooks.json`
+  under a named MADISON entry; existing hooks are preserved. `PreInvocation`
+  repeats within a turn, so transcript user-step identity prevents duplicate
+  prompts. `Stop` means turn completion; CLI process exit is tracked separately
+  using its PID and start time. The provider has no approval-request or session-end
+  hook. MADISON observes `PostToolUse` without installing a `PreToolUse` policy
+  hook, so it does not change tool permissions. Approval waiting cannot be shown
+  as a distinct state. The transcript includes thinking in output but does not
+  provide a separate thinking-token count; it is not estimated.
+  For quota cards, sign in with `agy` on the hub and set `USAGE_ANTIGRAVITY=1`.
+  The hub runs **`agy usage --json`** (agy 1.5.22+) every 180 seconds by default,
+  converting each returned model group's remaining fraction to percent used.
+  Reset times and available weekly/five-hour windows come from the response;
+  absent credit fields are not invented. On macOS, the hub also reads the current
+  account's plan display name from AI Code's read-only `fetchLicenses` endpoint
+  using the CLI's keychain credential. A failed plan lookup does not stop quota
+  collection. These reads perform no model turn. They follow the hub user's
+  current Antigravity login, unlike the separate
+  Claude/Codex folders. Account identity comes from Antigravity's own credential
+  metadata, not the older Gemini CLI account file. Known accounts get separate
+  limit histories; unknown accounts get live values without an attributed history.
+  Read failures retain the last successful values and show their age.
+  Native Windows collection is not yet supported for Antigravity.
 - **Usage tab — token accounting & limit history** — collectors attach cumulative
   per-session token counts (input / output / cache read / cache write / thinking,
   per model, parsed from the agents' local transcripts) to turn events; the hub
@@ -224,6 +249,7 @@ timer applies to them in every state until they end.
 |---|---|
 | Claude Code — terminal CLI, desktop app, IDE | **Full** — the same global hooks fire regardless of front-end |
 | Codex — CLI/TUI, desktop | **Full** — global lifecycle hooks collect session, turn, tool, and approval events. A few hosted tools such as WebSearch do not pass through local tool hooks and therefore do not emit per-tool heartbeats |
+| Antigravity — CLI/TUI, headless CLI (macOS/Linux) | Session and turn tracking, model/token accounting, process-exit detection, quota cards. No dedicated approval-wait signal. Desktop/IDE lifecycle and native Windows collection are not yet verified |
 | hermes — Telegram/Discord and other messengers, local CLI/TUI, cron | **Full** — a reporter plugin (`collector/hermes/`) rides hermes' plugin bus, which loads in every hermes process (gateway and CLI alike), collecting session, turn, approval, and delegation events. Prompts, responses, and tokens are enriched from hermes' own state DB |
 | Cloud chats / web tasks (claude.ai, ChatGPT, Codex web) | Out of scope — no local footprint to hook |
 
@@ -318,7 +344,7 @@ that machine's agent to run it for you:
 ```bash
 curl -fsSL http://<hub-ip>:8787/install.sh | bash -s -- \
   --name studio --secret <ENROLL_SECRET> --hub http://<hub-ip>:8787
-# Claude Code + Codex collection are both on by default; pass --no-codex to skip Codex
+# Claude Code + Codex, plus Antigravity when installed. Opt out with --no-codex / --no-antigravity.
 ```
 
 `--hub` is the address this device will report to from then on, and the
@@ -342,8 +368,13 @@ collector path. Open `/hooks` in Codex after installation to review and trust th
 new command hooks. Restart any already-open Claude Code and Codex sessions. Rotate
 `ENROLL_SECRET` once the whole fleet is enrolled.
 
+If Antigravity CLI is installed, the macOS/Linux installer also merges its
+MADISON hooks into `~/.gemini/config/hooks.json`. Restart existing Antigravity
+sessions after installation. Its adapter queues events locally and the existing
+flusher delivers them to the hub.
+
 After upgrading the hub, rerun the installer on each enrolled machine to refresh
-the collector and both agents' handoff skills. The device token is kept, so no
+the collector and the installed agents' handoff skills. The device token is kept, so no
 name or enrollment secret is needed:
 
 ```bash
@@ -505,16 +536,20 @@ The last 5 generated versions of each report are kept (`report_versions`, restor
 
 ## Uninstall
 
-The installer touches global state, so here is how to undo it on a device (macOS):
+The installer touches global state, so here is how to undo it on a device (macOS).
+Exit Antigravity CLI sessions first; their process observer exits when no tracked
+CLI remains. Remove the `madison` entry from `~/.gemini/config/hooks.json` before
+deleting the adapter, preserving other named hooks.
 
 ```bash
 # 1. Stop the launchd jobs
 launchctl bootout "gui/$(id -u)/dev.madison.flush" 2>/dev/null
 rm -f ~/Library/LaunchAgents/dev.madison.*.plist
 
-# 2. Remove the collector and skills (Claude Code and Codex sides)
+# 2. Remove the collector and installed skills
 rm -rf ~/.claude/madison ~/.claude/skills/handoff ~/.claude/skills/pickup \
-       ~/.codex/skills/handoff ~/.codex/skills/pickup
+       ~/.codex/skills/handoff ~/.codex/skills/pickup \
+       ~/.gemini/config/skills/handoff ~/.gemini/config/skills/pickup
 
 # 3. Restore hook config from the backups the installer made
 #    (settings.json.bak-madison-*, hooks.json.bak-madison-*, and config.toml backups
@@ -547,6 +582,8 @@ Then revoke the device from the dashboard's **Devices** tab so its token stops b
 | `LLM_CWD` | `~/.madison/llm-cwd` | Working directory for hub LLM calls — outside any repository so the CLI sees no git context |
 | `USAGE` / `USAGE_POLL_SEC` | `1` / `180` | Claude / Codex subscription-limit tiles on the overview. The hub reads them itself: Claude via the OAuth token Claude Code keeps in the macOS Keychain (read-only usage, profile and credit-balance endpoints — plan name from the profile's `plan_display_name`; token never stored), Codex via `codex app-server` RPC. `USAGE=0` hides the tiles. `USAGE_POLL_SEC` is the Claude read interval (seconds, min 60) |
 | `USAGE_CODEX_POLL_SEC` | `60` | Codex read interval (seconds, min 30) — each read starts a short-lived `codex app-server`; kept separate because the Claude usage endpoint rate-limits (429) at faster cadences; after a failed read the hub waits 5 minutes before starting app-server again and keeps showing the last values meanwhile |
+| `USAGE_ANTIGRAVITY` / `USAGE_ANTIGRAVITY_POLL_SEC` | `0` / `180` | Opt in to quota reads through the hub user's current Antigravity CLI login; requires `agy usage --json` (1.5.22+). The interval is in seconds, minimum 60 |
+| `AGY_BIN` | Auto-detected | Antigravity CLI executable; searches PATH, then `~/.local/bin/agy` |
 | `REPORT_DAILY_CRON` / `REPORT_WEEKLY_CRON` / `REPORT_MONTHLY_CRON` | `0 * * * *` / `15 */4 * * *` / `45 */8 * * *` | Local-time cron (5 fields) at which each report is regenerated — only if something changed since the last version. A brand-new day/week/month gets its first report immediately; a hub restart never triggers generation. Generation runs in a separate worker process |
 | `REPORT_EXCLUDE_PROJECTS` | *(empty)* | Comma-separated projects to keep out of reports — drops the project's own section and any log line from other projects that mentions its name |
 | `REPORT_SERVICE_MAP` | *(empty)* | Comma-separated `project=service` pairs setting each report's top-level grouping (e.g. `web=Acme, api=Acme`). Unmapped projects use their own name; projects with different service names are never merged |

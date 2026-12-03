@@ -46,10 +46,10 @@ API_HOST_ALLOWED_EXACT = {"/install.sh", "/install.ps1", "/healthz", "/favicon.s
 
 COLLECTOR_FILES = {
     "report.sh", "flush.sh", "install.sh", "install.ps1", "report.ps1",
-    "hooks.template.json", "codex-hooks.template.json",
+    "hooks.template.json", "codex-hooks.template.json", "antigravity-hooks.template.json",
     "skills/handoff/SKILL.md", "skills/pickup/SKILL.md",
     "collect_tokens_local.py",   # 토큰 백필 운반 — 허브 없는 기기에서 집계 JSON 생성
-    "worker.py", "version.json",
+    "worker.py", "antigravity.py", "version.json",
     "account.py",   # 계정 식별 규칙 — 수집기·허브 공용(설치기는 report.sh보다 먼저 받는다)
     "hermes/__init__.py", "hermes/madison_common.py", "hermes/plugin.yaml",   # hermes 리포터 플러그인 갱신용
 }
@@ -183,7 +183,7 @@ async def collector_sessions(request: Request):
     actor = _require(request, ("device",))
     with db.tx() as c:
         rows = c.execute("SELECT agent,session_id FROM sessions WHERE device_id=?"
-                         " AND agent IN ('claude-code','codex-cli')", (actor["device"]["id"],)).fetchall()
+                         " AND agent IN ('claude-code','codex-cli','antigravity')", (actor["device"]["id"],)).fetchall()
     return {"sessions": [dict(row) for row in rows]}
 
 
@@ -259,7 +259,7 @@ async def history_events(request: Request, device: str = "", agent: str = "",
         except json.JSONDecodeError:
             p = {}
         # 원문(프롬프트·응답) 대신 요약/이벤트 고유 정보만
-        if r["event"] in ("prompt", "turn_done"):
+        if r["event"] in ("prompt", "turn_done", "turn_update"):
             note = task_summary or ""
         else:
             note = (p.get("message") or p.get("tool") or p.get("reason")
@@ -323,7 +323,7 @@ _SUBSTANTIVE_SQL = "(s.turns > 0 OR COALESCE(s.last_prompt, '') != '')"
 _SEARCH_SESSION_COLS = ("s.task_summary", "s.last_prompt", "s.session_name")
 _SEARCH_EVENT_SQL = (
     "EXISTS (SELECT 1 FROM events e WHERE e.device_id = s.device_id AND e.session_id = s.session_id"
-    " AND e.agent = s.agent AND e.event IN ('prompt', 'turn_done')"
+    " AND e.agent = s.agent AND e.event IN ('prompt', 'turn_done', 'turn_update')"
     " AND (json_extract(e.payload, '$.prompt') LIKE ? ESCAPE '\\'"
     "      OR json_extract(e.payload, '$.summary') LIKE ? ESCAPE '\\'))")
 
@@ -409,7 +409,7 @@ def _match_snippet(c, device: str, agent: str, session_id: str, terms: list[str]
         r = c.execute(
             "SELECT e.ts_hub, json_extract(e.payload, '$.prompt') AS prompt, json_extract(e.payload, '$.summary') AS summary"
             " FROM events e JOIN devices d ON d.id = e.device_id"
-            " WHERE d.name = ? AND e.agent = ? AND e.session_id = ? AND e.event IN ('prompt', 'turn_done')"
+            " WHERE d.name = ? AND e.agent = ? AND e.session_id = ? AND e.event IN ('prompt', 'turn_done', 'turn_update')"
             + "".join(f" AND {text_sql} LIKE ? ESCAPE '\\'" for _ in group) +
             " ORDER BY e.id LIMIT 1",
             [device, agent, session_id] + [_like_pat(t) for t in group]).fetchone()

@@ -111,6 +111,26 @@ Mac 여러 대(그리고 Windows)에서 **Claude Code**와 **Codex**를 함께 �
   프로바이더의 게이지·한도 차트는 빈 채로 남지 않고 숨겨집니다. 한도 이력은 계정 이메일별로
   저장합니다. 읽기에 실패한 폴더는 마지막 값을 유지한 채 오류와 다시 로그인할 명령을 보여 주고,
   다른 경로로 대신 읽지 않습니다.
+- **Antigravity** — macOS/Linux에서 CLI 세션·지시·완료 턴·모델·모델별 입력/출력/캐시 토큰을
+  수집합니다. 대시보드에는 Antigravity 로고와 `#33a752` 색상을 사용합니다.
+  `~/.gemini/config/hooks.json`에 MADISON 이름의 훅을 기존 항목과 병합합니다.
+  한 턴 안에서도 반복되는 `PreInvocation`은 전사본의 사용자 입력 단계로 구분해 지시를
+  중복 집계하지 않습니다. `Stop`은 턴 완료이며, CLI 종료는 PID와 프로세스 시작 시각으로
+  별도 감지합니다. Antigravity에는 승인 요청·세션 종료 전용 훅이 없습니다.
+  권한 정책을 바꾸지 않도록 `PreToolUse`는 설치하지 않고 `PostToolUse`로 활동을 관측하므로,
+  승인 대기를 별도 상태로 표시할 수는 없습니다. 전사본의 출력 토큰에는 생각 토큰이 포함되지만
+  별도 생각 토큰 수는 제공되지 않아 추정하지 않습니다.
+  한도 카드는 허브에서 `agy`로 로그인한 뒤 `USAGE_ANTIGRAVITY=1`로 켭니다.
+  **`agy usage --json`**(1.5.22 이상)을 기본 180초마다 실행해 모델 그룹별 잔여율을 사용률로
+  바꾸며, 주간/5시간 창과 초기화 시각은 실제 응답에 있는 항목만 표시합니다. 이 조회는 모델
+  턴을 실행하지 않습니다. 크레딧처럼 응답에 없는 값은 만들지 않습니다. macOS에서는 CLI의
+  키체인 인증으로 AI Code의 읽기 전용 `fetchLicenses`를 조회해 현재 계정의 플랜 표시명도
+  가져옵니다. 플랜 조회가 실패해도 한도 수집은 계속합니다.
+  Claude/Codex의 별도 폴더와 달리 허브 사용자의 현재 Antigravity 로그인을 따릅니다.
+  계정은 Antigravity 자체 인증 메타데이터에서 식별하며, 옛 Gemini CLI 계정 파일을 대신 읽지
+  않습니다. 식별된 계정은 한도 이력을 분리 저장하고, 미상 계정은 현재 값만 표시합니다.
+  조회 실패 시 마지막 성공값과 경과 시간을 유지합니다. Antigravity의 Windows 네이티브
+  수집은 아직 지원하지 않습니다.
 - **사용량 탭 — 토큰 집계·한도 이력** — 수집기가 에이전트의 로컬 전사본에서 세션 누적
   토큰(입력/출력/캐시 읽기/캐시 쓰기/생각, 모델별)을 읽어 턴 이벤트에 실어 보내고, 허브는
   시간·일 × 기기 × 프로젝트 × 모델 원장으로 접어 영구 보존합니다. 두 원장은 같은 쓰기 경로에서
@@ -185,6 +205,7 @@ flowchart LR
 |---|---|
 | Claude Code — 터미널 CLI, 데스크톱 앱, IDE | **완전** — 프런트엔드 무관하게 동일한 전역 훅이 발화 |
 | Codex — CLI/TUI, 데스크톱 | **완전** — 전역 lifecycle hooks로 세션·턴·도구·승인 이벤트 수집. 단, 호스팅 WebSearch처럼 로컬 훅 경로를 거치지 않는 일부 도구는 도구 단위 하트비트 제외 |
+| Antigravity — CLI/TUI, 헤드리스 CLI (macOS/Linux) | 세션·턴·모델·토큰·프로세스 종료·구독 한도 수집. 승인 대기 전용 신호 없음. 데스크톱/IDE 생애주기와 Windows 네이티브 수집은 미검증 |
 | hermes — 텔레그램·디스코드 등 메신저, 로컬 CLI/TUI, cron | **완전** — hermes의 플러그인 버스에 리포터(`collector/hermes/`)를 얹어 모든 표면(게이트웨이·CLI 프로세스 공통)에서 세션·턴·승인·위임 이벤트를 수집. 프롬프트·응답·토큰은 hermes 자체 DB에서 보강 |
 | 클라우드 채팅·웹 태스크 (claude.ai, ChatGPT, Codex web) | 범위 밖 — 훅을 걸 로컬 발자국이 없음 |
 
@@ -272,7 +293,7 @@ API 과금 계정은 허브 폴더가 필요 없습니다. Console 로그인(`cl
 ```bash
 curl -fsSL http://<허브IP>:8787/install.sh | bash -s -- \
   --name studio --secret <ENROLL_SECRET> --hub http://<허브IP>:8787
-# Claude Code + Codex 수집이 모두 기본 — Codex를 빼려면 --no-codex
+# Claude Code + Codex 및 설치된 Antigravity 수집이 기본 — 제외: --no-codex / --no-antigravity
 ```
 
 `--hub`는 이 기기가 앞으로 보고를 보낼 주소이고, **첫 설치에는 필수**입니다 —
@@ -292,7 +313,11 @@ Codex에서는 설치 뒤 `/hooks`를 열어 새 command hooks를 검토·신뢰
 Claude Code/Codex 세션은 다시 시작해야 새 훅이 적용됩니다. 기기를 전부 등록하고 나면
 `ENROLL_SECRET`은 로테이트하세요.
 
-허브를 갱신한 뒤에는 이미 등록된 기기마다 설치 스크립트를 다시 실행해 수집기와 두 에이전트의
+Antigravity CLI가 설치된 macOS/Linux 기기에는 `~/.gemini/config/hooks.json`의 기존 설정을
+보존하면서 MADISON 훅도 병합합니다. 설치 뒤 기존 Antigravity 세션을 다시 시작하세요.
+전용 어댑터가 이벤트를 로컬 큐에 담고 기존 플러셔가 허브로 전송합니다.
+
+허브를 갱신한 뒤에는 이미 등록된 기기마다 설치 스크립트를 다시 실행해 수집기와 설치된 에이전트의
 핸드오프 스킬을 최신으로 맞춥니다. 기기 토큰은 그대로 유지되므로 기기 이름이나 등록 시크릿은
 필요 없습니다:
 
@@ -429,16 +454,20 @@ macOS 수집기보다 기능이 뒤처지는** 베타입니다(예: 백그라운
 
 ## 제거
 
-전역 설정을 건드리는 도구라, 한 기기에서 되돌리는 방법입니다(macOS):
+전역 설정을 건드리는 도구라, 한 기기에서 되돌리는 방법입니다(macOS).
+먼저 Antigravity CLI 세션을 종료하면 추적 중인 CLI가 없어져 종료 감시기도 끝납니다.
+어댑터를 지우기 전에 `~/.gemini/config/hooks.json`에서 `madison` 항목을 제거하고 다른
+이름의 훅은 보존하세요.
 
 ```bash
 # 1. launchd 잡 중지
 launchctl bootout "gui/$(id -u)/dev.madison.flush" 2>/dev/null
 rm -f ~/Library/LaunchAgents/dev.madison.*.plist
 
-# 2. 수집기·스킬 제거 (Claude Code·Codex 양쪽)
+# 2. 수집기·설치된 스킬 제거
 rm -rf ~/.claude/madison ~/.claude/skills/handoff ~/.claude/skills/pickup \
-       ~/.codex/skills/handoff ~/.codex/skills/pickup
+       ~/.codex/skills/handoff ~/.codex/skills/pickup \
+       ~/.gemini/config/skills/handoff ~/.gemini/config/skills/pickup
 
 # 3. 훅 설정을 설치 시 만든 백업으로 복원
 #    (settings.json.bak-madison-*, hooks.json.bak-madison-*, 구형 수집을 옮겼다면 config.toml 백업)
@@ -470,6 +499,8 @@ rm -rf ~/.claude/madison ~/.claude/skills/handoff ~/.claude/skills/pickup \
 | `LLM_CWD` | `~/.madison/llm-cwd` | 허브 LLM 호출의 작업 디렉터리 — 저장소 밖이라 CLI가 git 컨텍스트를 보지 않음 |
 | `USAGE` / `USAGE_POLL_SEC` | `1` / `180` | 현황의 Claude / Codex 구독 한도 타일. 허브가 직접 수집 — Claude는 Claude Code가 키체인에 두는 OAuth 토큰으로 읽기 전용 usage·프로필·크레딧 잔액 엔드포인트 조회(플랜 이름은 프로필의 `plan_display_name`, 토큰 저장 안 함), Codex는 `codex app-server` RPC. `USAGE=0`이면 숨김. `USAGE_POLL_SEC`은 Claude 수집 주기(초, 최소 60) |
 | `USAGE_CODEX_POLL_SEC` | `60` | Codex 수집 주기(초, 최소 30) — 읽을 때마다 `codex app-server`를 잠깐 띄움. Claude usage 엔드포인트가 빠른 주기에서 429를 내므로 주기를 따로 둠. 읽기에 실패하면 5분간 app-server를 다시 띄우지 않고 그동안 마지막 값을 계속 보여줌 |
+| `USAGE_ANTIGRAVITY` / `USAGE_ANTIGRAVITY_POLL_SEC` | `0` / `180` | 허브 사용자의 현재 Antigravity 로그인으로 한도 조회 활성화. `agy usage --json`(1.5.22 이상) 필요. 주기는 초 단위, 최소 60 |
+| `AGY_BIN` | 자동 탐색 | Antigravity CLI 실행 파일. PATH 다음 `~/.local/bin/agy` 탐색 |
 | `REPORT_DAILY_CRON` / `REPORT_WEEKLY_CRON` / `REPORT_MONTHLY_CRON` | `0 * * * *` / `15 */4 * * *` / `45 */8 * * *` | 각 리포트를 다시 만드는 로컬 시각(크론 5필드) — 마지막 판 이후 바뀐 것이 있을 때만. 새 날·주·월의 첫 리포트는 즉시 만들고, 허브 재시작은 생성을 유발하지 않음. 생성은 별도 워커 프로세스에서 |
 | `REPORT_EXCLUDE_PROJECTS` | *(없음)* | 리포트에서 제외할 프로젝트(콤마 구분) — 해당 프로젝트 섹션과, 다른 프로젝트 로그에서 그 이름이 언급된 줄까지 뺀다 |
 | `REPORT_SERVICE_MAP` | *(없음)* | 리포트 최상위 묶음이 될 `프로젝트=서비스` 쌍(콤마 구분, 예: `web=에이크미, api=에이크미`). 매핑 없는 프로젝트는 프로젝트명 그대로 쓰이고, 서비스명이 다른 프로젝트는 절대 합쳐지지 않는다 |
