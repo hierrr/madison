@@ -53,7 +53,7 @@ class Config:
         env = _load_env(REPO_ROOT / ".env")
         get = lambda k, d="": env.get(k) or os.environ.get(f"MADISON_{k}") or d
         self.host = get("HOST", "127.0.0.1")
-        self.port = int(get("PORT", "8787"))
+        self.port = int(get("PORT", "16000"))
         db_path = Path(get("DB_PATH", "data/madison.db"))
         self.db_path = db_path if db_path.is_absolute() else REPO_ROOT / db_path
         self.dashboard_host = get("DASHBOARD_HOST", "madison.example.com")

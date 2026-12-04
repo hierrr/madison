@@ -223,15 +223,15 @@ cp .env.example .env      # 편집: ENROLL_SECRET 설정, 터널로 노출할 �
 .venv/bin/python -m server
 ```
 
-허브는 `127.0.0.1:8787`에서 대기합니다. 같은 기기에서는 <http://127.0.0.1:8787>로 엽니다.
+허브는 `127.0.0.1:16000`에서 대기합니다. 같은 기기에서는 <http://127.0.0.1:16000>로 엽니다.
 다른 기기에서 접근하는 구성은 두 갈래인데, **기본은 내부망**입니다. 터널은 망 밖에서
 허브에 닿아야 하는 기기가 있을 때만 더하면 됩니다:
 
 - **내부망** (기본 — 터널 없음): `HOST=0.0.0.0`으로 열고 터널 키는 비워둡니다. 수집기는
-  기기 토큰을 들고 `http://<허브IP>:8787`로 직접 보고하고, 온보딩도
-  `--hub http://<허브IP>:8787`로 하면 됩니다. 대시보드는 평범한 LAN 요청에는 닫혀
+  기기 토큰을 들고 `http://<허브IP>:16000`로 직접 보고하고, 온보딩도
+  `--hub http://<허브IP>:16000`로 하면 됩니다. 대시보드는 평범한 LAN 요청에는 닫혀
   있으니(401이 정상) 허브 기기에서 열거나, 다른 기기에서는 SSH 포트포워딩
-  (`ssh -L 8787:127.0.0.1:8787 허브` 후 <http://127.0.0.1:8787>)으로 엽니다 — 허브에는
+  (`ssh -L 16000:127.0.0.1:16000 허브` 후 <http://127.0.0.1:16000>)으로 엽니다 — 허브에는
   루프백 연결로 보여 관리자가 됩니다. 평문 HTTP이므로 신뢰할 수 있는 망에서만 쓰고,
   필요하면 `IP_ALLOWLIST`로 기기 토큰을 IP에 추가로 묶을 수 있습니다.
 - **터널** (선택 — 외부 접근): 허브를 터널 뒤에 둡니다 — 예: Cloudflare Tunnel. `.env`의
@@ -291,8 +291,8 @@ API 과금 계정은 허브 폴더가 필요 없습니다. Console 로그인(`cl
 에이전트에게 대신 실행해 달라고 맡기면 됩니다.
 
 ```bash
-curl -fsSL http://<허브IP>:8787/install.sh | bash -s -- \
-  --name studio --secret <ENROLL_SECRET> --hub http://<허브IP>:8787
+curl -fsSL http://<허브IP>:16000/install.sh | bash -s -- \
+  --name studio --secret <ENROLL_SECRET> --hub http://<허브IP>:16000
 # Claude Code + Codex 및 설치된 Antigravity 수집이 기본 — 제외: --no-codex / --no-antigravity
 ```
 
@@ -480,7 +480,7 @@ rm -rf ~/.claude/madison ~/.claude/skills/handoff ~/.claude/skills/pickup \
 
 | 키 | 기본값 | 의미 |
 |---|---|---|
-| `HOST` / `PORT` | `127.0.0.1` / `8787` | 허브 바인드 주소 |
+| `HOST` / `PORT` | `127.0.0.1` / `16000` | 허브 바인드 주소 |
 | `DB_PATH` | `data/madison.db` | SQLite 파일 |
 | `ENROLL_SECRET` | — | 기기 등록용 공유 시크릿; 온보딩 후 비우거나 로테이트 |
 | `DASHBOARD_HOST` / `API_HOST` | `madison.example.com` / `madison-api.example.com` | 터널 구성 전용 — 사람용/기계용 호스트명 (허브 코드는 `API_HOST`만 검사해 그 호스트를 `/api/*`·설치 경로로 제한) |

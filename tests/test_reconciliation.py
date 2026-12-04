@@ -44,7 +44,7 @@ class ReconciliationTests(unittest.IsolatedAsyncioTestCase):
             return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
         return Request({"type": "http", "method": "POST", "path": "/api/collector/reconcile",
                         "headers": [(b"authorization", f"Bearer token-{device}".encode())],
-                        "client": ("127.0.0.1", 1234), "server": ("localhost", 8787), "scheme": "http"}, receive)
+                        "client": ("127.0.0.1", 1234), "server": ("localhost", 16000), "scheme": "http"}, receive)
 
     def test_correction_keeps_state_and_turns_and_original_time(self):
         before = dict(self.conn.execute("SELECT * FROM sessions").fetchone())

@@ -144,7 +144,7 @@ class AntigravityServerTests(unittest.IsolatedAsyncioTestCase):
         self.conn.execute("INSERT INTO sessions(device_id,agent,session_id) VALUES (2,'antigravity','other')")
         request = Request({"type": "http", "method": "GET", "path": "/api/collector/sessions",
                            "headers": [(b"authorization", b"Bearer token-1")],
-                           "client": ("127.0.0.1", 1234), "server": ("localhost", 8787), "scheme": "http"})
+                           "client": ("127.0.0.1", 1234), "server": ("localhost", 16000), "scheme": "http"})
         result = await app.collector_sessions(request)
         self.assertEqual(result["sessions"], [{"agent": "antigravity", "session_id": "agy-session"}])
 

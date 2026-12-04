@@ -822,7 +822,7 @@ async def dashboard(request: Request):
             return HTMLResponse(
                 "<h3>MADISON</h3><p>대시보드 인증이 아직 구성되지 않았습니다 — "
                 "Cloudflare Access 앱을 만들고 .env의 CF_ACCESS_TEAM_DOMAIN/CF_ACCESS_AUD를 "
-                "채운 뒤 허브를 재시작하세요. (허브 기기에서는 http://127.0.0.1:8787 로 접근 가능)</p>",
+                "채운 뒤 허브를 재시작하세요. (허브 기기에서는 http://127.0.0.1:16000 로 접근 가능)</p>",
                 status_code=403)
         return HTMLResponse("<h3>MADISON</h3><p>인증 실패 — Access 로그인 필요</p>", status_code=403)
     resp = FileResponse(DASHBOARD_HTML, media_type="text/html")

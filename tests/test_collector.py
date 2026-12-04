@@ -662,11 +662,11 @@ class CollectorTests(unittest.TestCase):
             env = self.base_env()
             env.update({"HOME": str(home), "PATH": f"{bindir}:{env['PATH']}", "MADISON_TEST_LOG": str(log)})
             subprocess.run(
-                ["bash", str(INSTALL), "--hub", "http://lan.test:8787"],
+                ["bash", str(INSTALL), "--hub", "http://lan.test:16000"],
                 env=env, cwd=REPO, check=True, capture_output=True, text=True,
             )
             env_text = (mad / "env").read_text()
-            self.assertIn("MADISON_URL=http://lan.test:8787\n", env_text)
+            self.assertIn("MADISON_URL=http://lan.test:16000\n", env_text)
             self.assertIn("MADISON_TOKEN=test-token\n", env_text)
             self.assertNotIn("/api/enroll", log.read_text())
 

@@ -38,7 +38,7 @@ class HandoffLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "type": "http", "method": "PATCH" if body is not None else "GET",
             "path": "/api/handoffs", "query_string": b"",
             "headers": [(b"authorization", f"Bearer token-{device}".encode())],
-            "client": ("127.0.0.1", 12345), "server": ("localhost", 8787), "scheme": "http",
+            "client": ("127.0.0.1", 12345), "server": ("localhost", 16000), "scheme": "http",
         }, receive)
 
     async def create(self, *, repo="acme", recipient=2, summary="조사 이어서 진행", doc="먼저 이 맥락을 읽을 것.",

@@ -1,7 +1,7 @@
 # MADISON collector 설치 — Windows 베타 (IMPLEMENTATION.md §8.5) ※ 실기기 미검증
 # 사용: powershell에서
-#   irm http://<허브IP>:8787/install.ps1 -OutFile install.ps1
-#   .\install.ps1 -Name office-pc -Secret <등록암호> -Hub http://<허브IP>:8787
+#   irm http://<허브IP>:16000/install.ps1 -OutFile install.ps1
+#   .\install.ps1 -Name office-pc -Secret <등록암호> -Hub http://<허브IP>:16000
 # -Hub는 첫 설치에 필수 — 기본은 내부망 직결, 터널 호스트(https://…)는 허브와 다른 망에서
 # 보고하는 기기에만. 에이전트가 설치 중이고 어느 쪽인지 애매하면 사용자에게 확인할 것.
 # WSL에서 Claude Code를 쓰는 경우 이 스크립트 대신 리눅스용 install.sh를 사용(정식 경로).
@@ -25,7 +25,7 @@ if (-not $Hub -and (Test-Path $EnvFile)) {
 }
 # 기본값으로 터널을 조용히 잡지 않는다 — 첫 설치는 -Hub 명시가 필수
 if (-not $Hub) {
-    throw ("-Hub <허브 주소>가 필요합니다 — 기본은 내부망 직결(-Hub http://<허브IP>:8787), " +
+    throw ("-Hub <허브 주소>가 필요합니다 — 기본은 내부망 직결(-Hub http://<허브IP>:16000), " +
         "터널 호스트(https://…)는 망 밖에서 보고할 기기에만. 애매하면 사용자에게 확인하세요.")
 }
 
@@ -140,9 +140,9 @@ Write-Host "[MADISON] 설치 완료 — 열려 있는 Claude Code/Codex 세션�
 Write-Host "[MADISON] Antigravity CLI 수집은 현재 macOS/Linux에서 지원합니다. Windows에서는 WSL의 install.sh를 사용하세요"
 if (-not $NoCodex) { Write-Host "[MADISON] Codex에서 /hooks를 열어 MADISON 훅을 검토·신뢰하세요" }
 if ($Hub -like "https://*") {
-    Write-Host "[MADISON] 보고 경로: 터널 경유 ($Hub) — 허브와 같은 내부망 상주 기기라면 -Hub http://<허브IP>:8787 로 재실행해 내부망 직결 권장 (재등록 없음)"
+    Write-Host "[MADISON] 보고 경로: 터널 경유 ($Hub) — 허브와 같은 내부망 상주 기기라면 -Hub http://<허브IP>:16000 로 재실행해 내부망 직결 권장 (재등록 없음)"
     Write-Host "[MADISON] 대시보드: 허브의 대시보드 호스트 (Access/SSO 로그인)"
 } else {
     Write-Host "[MADISON] 보고 경로: 내부망 직결 ($Hub) — 망 밖에서도 쓰는 기기라면 터널 구성 후 -Hub https://<터널 API 호스트> 로 재실행 (재등록 없음)"
-    Write-Host "[MADISON] 대시보드: 허브 기기에서 http://127.0.0.1:8787"
+    Write-Host "[MADISON] 대시보드: 허브 기기에서 http://127.0.0.1:16000"
 }

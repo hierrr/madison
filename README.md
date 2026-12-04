@@ -267,17 +267,17 @@ cp .env.example .env      # then edit: set ENROLL_SECRET, and hostnames if expos
 .venv/bin/python -m server
 ```
 
-The hub listens on `127.0.0.1:8787`. On the same machine, open
-<http://127.0.0.1:8787>. To reach it from other machines there are two setups.
+The hub listens on `127.0.0.1:16000`. On the same machine, open
+<http://127.0.0.1:16000>. To reach it from other machines there are two setups.
 **LAN is the default** — add a tunnel only if some device must reach the hub
 from outside your network:
 
 - **LAN** (default — no tunnel): set `HOST=0.0.0.0` and leave the tunnel keys empty.
-  Collectors report straight to `http://<hub-ip>:8787` with their device tokens;
-  onboard with `--hub http://<hub-ip>:8787`. The dashboard stays closed to plain
+  Collectors report straight to `http://<hub-ip>:16000` with their device tokens;
+  onboard with `--hub http://<hub-ip>:16000`. The dashboard stays closed to plain
   LAN requests (a 401 is expected) — open it on the hub machine itself, or from
-  another machine via SSH port-forwarding (`ssh -L 8787:127.0.0.1:8787 hub`,
-  then <http://127.0.0.1:8787>), which the hub sees as loopback and therefore
+  another machine via SSH port-forwarding (`ssh -L 16000:127.0.0.1:16000 hub`,
+  then <http://127.0.0.1:16000>), which the hub sees as loopback and therefore
   admin. Traffic is plain HTTP, so use this only on a network you trust;
   `IP_ALLOWLIST` can additionally pin each device token to an IP.
 - **Tunnel** (optional — internet access): put the hub behind a tunnel — e.g.
@@ -342,8 +342,8 @@ Zero-touch: the hub serves its own installer. On each machine, run — or just a
 that machine's agent to run it for you:
 
 ```bash
-curl -fsSL http://<hub-ip>:8787/install.sh | bash -s -- \
-  --name studio --secret <ENROLL_SECRET> --hub http://<hub-ip>:8787
+curl -fsSL http://<hub-ip>:16000/install.sh | bash -s -- \
+  --name studio --secret <ENROLL_SECRET> --hub http://<hub-ip>:16000
 # Claude Code + Codex, plus Antigravity when installed. Opt out with --no-codex / --no-antigravity.
 ```
 
@@ -563,7 +563,7 @@ Then revoke the device from the dashboard's **Devices** tab so its token stops b
 
 | Key | Default | Meaning |
 |---|---|---|
-| `HOST` / `PORT` | `127.0.0.1` / `8787` | Hub bind address |
+| `HOST` / `PORT` | `127.0.0.1` / `16000` | Hub bind address |
 | `DB_PATH` | `data/madison.db` | SQLite file |
 | `ENROLL_SECRET` | — | Shared secret for device enrollment; clear/rotate after onboarding |
 | `DASHBOARD_HOST` / `API_HOST` | `madison.example.com` / `madison-api.example.com` | Tunnel setups only — human vs machine hostname (the hub itself checks only `API_HOST`, to limit that host to `/api/*` and installer paths) |
