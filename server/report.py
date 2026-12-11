@@ -90,15 +90,17 @@ def _real_response(text):
 
 
 # 제외 프로젝트 이름 매칭 — 표기 차이('a-b'/'a b'/'a_b'/'ab')를 허용하되 단어 경계를 지킨다
-# (부분 문자열 매치는 짧은 이름에서 오삭제를 폭증시킨다).
+# (부분 문자열 매치는 짧은 이름에서 오삭제를 폭증시킨다). 뒤쪽 경계는 영숫자만 막는다 —
+# 한국어는 이름 뒤에 조사가 바로 붙어('acme를', 'acme의') 한글까지 막으면 언급이 그대로 샌다.
 _WORD = "0-9A-Za-z가-힣"
+_TAIL = "0-9A-Za-z"
 
 
 def _excl_pattern(name):
     parts = [re.escape(x) for x in re.split(r"[^0-9A-Za-z가-힣]+", name) if x]
     if not parts:
         return None
-    return re.compile(rf"(?<![{_WORD}])" + r"[\s_\-.]*".join(parts) + rf"(?![{_WORD}])", re.I)
+    return re.compile(rf"(?<![{_WORD}])" + r"[\s_\-.]*".join(parts) + rf"(?![{_TAIL}])", re.I)
 
 
 _EXCL_RES = tuple(p for p in (_excl_pattern(n) for n in CFG.report_exclude_projects) if p)

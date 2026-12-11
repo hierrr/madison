@@ -376,6 +376,16 @@ class ExcludeMaskTests(unittest.TestCase):
         self.assertEqual(report.mask_excluded("xacme-hunter"), "xacme-hunter")           # 앞에 글자
         self.assertEqual(report.mask_excluded("(acme-hunter)"), f"({report.EXCL_MASK})")
 
+    def test_korean_particle_after_name_is_still_masked(self):
+        report._EXCL_RES = (report._excl_pattern("acme-hunter"), report._excl_pattern("가나 CC"),
+                            report._excl_pattern("다라회"))
+        self.assertEqual(report.mask_excluded("acme-hunter의 배치"), f"{report.EXCL_MASK}의 배치")
+        self.assertEqual(report.mask_excluded("다라회를 옮겼다"), f"{report.EXCL_MASK}를 옮겼다")
+        self.assertEqual(report.mask_excluded("가나cc 모임건"), f"{report.EXCL_MASK} 모임건")
+        self.assertEqual(report.mask_excluded("가나CC에서"), f"{report.EXCL_MASK}에서")
+        self.assertEqual(report.mask_excluded("마바다라회"), "마바다라회")                 # 앞에 글자
+        self.assertEqual(report.mask_excluded("가나 호텔"), "가나 호텔")                   # 앞 단어만은 유지
+
     def test_gather_masks_instead_of_dropping(self):
         c = sqlite3.connect(":memory:")
         c.row_factory = sqlite3.Row
