@@ -130,8 +130,10 @@ push a piece of work from one machine to another without walking over to it.
   (Console login or API key) has no subscription limits, so its tile just says so and
   nothing is collected. When a Claude access token expires (every 8 hours) the hub
   runs `claude -p` once under that folder so Claude Code refreshes it (costing one
-  short model call); Codex refreshes its own tokens while the hub runs
-  `codex app-server`. Using Claude Code does not extend the sign-in itself, so a tile
+  short model call). If a Codex usage read is rejected because authentication has expired,
+  the hub asks the same slot's `codex app-server` to refresh its token once, then retries
+  the usage read without a model call. Failed refreshes keep the last values and retry
+  after five minutes; expired sign-ins show a login prompt. Using Claude Code does not extend the sign-in itself, so a tile
   shows the days left from 7 days before the sign-in ends and asks for a new login
   once it has ended. A provider with no signed-in folder gets its gauge and limit
   chart hidden rather than left empty. A folder whose read fails keeps its last values

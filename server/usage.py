@@ -22,6 +22,7 @@ Claude/Codex 슬롯: 허브는 이름 붙은 폴더만 수집 대상으로 읽�
   지운다(허브 환경의 API 키·토큰으로 과금되거나 갱신이 실패하지 않게). 만료 전에는 실행하지 않는다(유효 토큰은 갱신 없이 그대로
   쓰인다). 슬롯별 쿨다운 10분, 로그인 자체가 끝났으면(refreshTokenExpiresAt) 실행하지 않고 "로그인 만료"로 알린다.
 - Codex: 슬롯마다 `CODEX_HOME=<폴더>`로 `codex app-server --stdio` JSON-RPC(initialize → initialized → account/rateLimits/read).
+  사용량 조회가 401/token_expired이면 같은 app-server에 account/read(refreshToken=true)를 한 번 요청하고 사용량을 다시 읽는다.
   실패하면 대체 수집 없이 그 슬롯은 마지막 성공값을 유지하고 error만 붙인다(슬롯별 백오프 동안 app-server도 다시 띄우지 않는다).
 - Antigravity: USAGE_ANTIGRAVITY=1일 때만 `agy usage --json`으로 현재 OS 통합 로그인을 조회한다.
   독립 폴더 로그인은 지원을 확인하지 못했으므로 추측하지 않는다. 모델 호출 없이 command.data.groups의 잔여 비율을
@@ -101,7 +102,7 @@ class UsageError(RuntimeError):
 
 
 class UnauthorizedError(UsageError):
-    """usage 조회 401 — 접근 토큰 만료·거절. 갱신 깨우기의 신호."""
+    """usage 조회 인증 거절 — 접근 토큰 갱신의 신호."""
 
 
 def _new_state() -> dict:
@@ -774,6 +775,7 @@ def _codex_bin() -> str:
 
 def codex_rpc(timeout: float = 20, codex_home: str | None = None) -> dict:
     """`codex app-server --stdio`: initialize → initialized → account/rateLimits/read.
+    인증 거절 때만 account/read(refreshToken=true) → rateLimits/read를 한 번 더 실행한다(모델 호출 없음).
     codex_home이 있으면 CODEX_HOME으로 그 슬롯의 로그인을 읽는다(없으면 허브 환경 그대로)."""
     codex = _codex_bin()
     try:
@@ -800,9 +802,9 @@ def codex_rpc(timeout: float = 20, codex_home: str | None = None) -> dict:
         proc.stdin.flush()
 
     deadline = time.monotonic() + timeout
-    try:
-        send({"method": "initialize", "id": 1,
-              "params": {"clientInfo": {"name": "madison", "title": "MADISON hub", "version": "0.1"}}})
+
+    def request(method, request_id, params):
+        send({"method": method, "id": request_id, "params": params})
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -817,19 +819,34 @@ def codex_rpc(timeout: float = 20, codex_home: str | None = None) -> dict:
                 msg = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(msg, dict):
+            if not isinstance(msg, dict) or msg.get("id") != request_id:
                 continue
-            if msg.get("id") == 1:
-                send({"method": "initialized", "params": {}})
-                send({"method": "account/rateLimits/read", "id": 2, "params": {}})
-            elif msg.get("id") == 2:
-                if msg.get("error"):
-                    err = msg["error"]
-                    raise UsageError(f"rateLimits/read 실패: {err.get('message') if isinstance(err, dict) else err}")
-                result = msg.get("result")
-                if not isinstance(result, dict):
-                    raise UsageError("rateLimits/read 결과 없음")
-                return result
+            label = "rateLimits/read" if method == "account/rateLimits/read" else method
+            if msg.get("error"):
+                err = msg["error"]
+                detail = str(err.get("message") if isinstance(err, dict) else err)
+                # app-server의 RPC code는 -32000이고 HTTP 상태·token_expired는 message 안에 온다.
+                error_type = (UnauthorizedError if method == "account/rateLimits/read"
+                              and re.search(r"\b401\b|\btoken_expired\b", detail, re.IGNORECASE) else UsageError)
+                raise error_type(f"{label} 실패: {detail}")
+            result = msg.get("result")
+            if not isinstance(result, dict):
+                raise UsageError(f"{label} 결과 없음")
+            return result
+
+    try:
+        request("initialize", 1, {"clientInfo": {"name": "madison", "title": "MADISON hub", "version": "0.1"}})
+        send({"method": "initialized", "params": {}})
+        try:
+            return request("account/rateLimits/read", 2, {})
+        except UnauthorizedError:
+            # 시작만으로는 만료된 사용량 토큰을 갱신하지 않는다. 같은 슬롯에서 한 번만 갱신·재조회한다.
+            # account/read의 계정 정보는 표시·이력 귀속에 쓰지 않는다(로컬 로그인 파일이 단일 출처).
+            refreshed = request("account/read", 3, {"refreshToken": True})
+            # Codex는 갱신 불가능한 로그인도 RPC error 대신 account=null로 돌려준다.
+            if refreshed.get("requiresOpenaiAuth") is True and refreshed.get("account") is None:
+                raise UsageError("Codex 로그인 만료 — 다시 로그인 필요")
+            return request("account/rateLimits/read", 4, {})
     except (OSError, ValueError) as exc:
         # 자식이 먼저 죽으면 stdin 쓰기가 BrokenPipeError(OSError)·닫힌 파일(ValueError)로 터진다
         raise UsageError(f"codex app-server 통신 실패: {exc}") from exc

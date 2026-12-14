@@ -1435,10 +1435,13 @@ class CodexSlotTests(AccountsBase):
 class CodexRpcEnvTests(unittest.TestCase):
     """codex_rpc — Popen만 대체한다(실제 codex 실행 없음)."""
 
-    def run_rpc(self, **kw):
-        lines = iter([json.dumps({"id": 1, "result": {}}) + "\n",
-                      json.dumps({"id": 2, "result": {"rateLimits": {"planType": "plus"}}}) + "\n"])
+    def run_rpc(self, messages=None, **kw):
+        if messages is None:
+            messages = [{"id": 1, "result": {}},
+                        {"id": 2, "result": {"rateLimits": {"planType": "plus"}}}]
+        lines = iter(json.dumps(msg) + "\n" for msg in messages)
         proc = mock.Mock()
+        self.proc = proc
         proc.stdout = lines
         proc.wait.return_value = 0
         with mock.patch.object(usage, "_codex_bin", return_value="/fake/bin/codex"), \
@@ -1465,6 +1468,66 @@ class CodexRpcEnvTests(unittest.TestCase):
         _, _, proc = self.run_rpc(codex_home=XA)
         sent = [json.loads(c.args[0]) for c in proc.stdin.write.call_args_list]
         self.assertEqual([m["method"] for m in sent], ["initialize", "initialized", "account/rateLimits/read"])
+
+    def test_expired_auth_refreshes_the_same_slot_then_retries_usage(self):
+        expected = rpc_result(17)
+        result, popen, proc = self.run_rpc(codex_home=XA, messages=[
+            {"id": 1, "result": {}},
+            {"id": 2, "error": {"code": -32000, "message": "GET usage failed: 401 Unauthorized; token_expired"}},
+            {"method": "account/updated", "params": {"authMode": "chatgpt"}},
+            {"id": 3, "result": {"account": {"type": "chatgpt", "email": ALICE}}},
+            {"id": 4, "result": expected},
+        ])
+        sent = [json.loads(c.args[0]) for c in proc.stdin.write.call_args_list]
+        self.assertEqual([m["method"] for m in sent], [
+            "initialize", "initialized", "account/rateLimits/read", "account/read", "account/rateLimits/read"])
+        self.assertEqual(sent[3]["params"], {"refreshToken": True})
+        self.assertEqual([m["id"] for m in sent if "id" in m], [1, 2, 3, 4])
+        self.assertEqual(popen.call_args.kwargs["env"]["CODEX_HOME"], XA)
+        self.assertEqual(result, expected)
+        proc.terminate.assert_called_once_with()
+
+    def test_non_auth_error_does_not_refresh(self):
+        for reason in ("503 Service Unavailable", "429 Too Many Requests", "402 Payment Required"):
+            with self.subTest(reason=reason), self.assertRaisesRegex(usage.UsageError, reason):
+                self.run_rpc(messages=[{"id": 1, "result": {}}, {"id": 2, "error": {"message": reason}}])
+            sent = [json.loads(c.args[0])["method"] for c in self.proc.stdin.write.call_args_list]
+            self.assertNotIn("account/read", sent)
+            self.proc.terminate.assert_called_once_with()
+
+    def test_failed_refresh_stops_without_retrying_usage(self):
+        with self.assertRaisesRegex(usage.UsageError, "account/read 실패: refresh token expired"):
+            self.run_rpc(messages=[
+                {"id": 1, "result": {}}, {"id": 2, "error": {"message": "401 Unauthorized"}},
+                {"id": 3, "error": {"message": "refresh token expired"}},
+            ])
+        self.assertEqual(len(self.proc.stdin.write.call_args_list), 4)
+        self.proc.terminate.assert_called_once_with()
+
+    def test_second_unauthorized_does_not_refresh_again(self):
+        with self.assertRaisesRegex(usage.UsageError, "rateLimits/read 실패: 401 Unauthorized"):
+            self.run_rpc(messages=[
+                {"id": 1, "result": {}}, {"id": 2, "error": {"message": "401 Unauthorized"}},
+                {"id": 3, "result": {"account": {"type": "chatgpt"}}},
+                {"id": 4, "error": {"message": "401 Unauthorized"}},
+            ])
+        sent = [json.loads(c.args[0])["method"] for c in self.proc.stdin.write.call_args_list]
+        self.assertEqual(sent.count("account/read"), 1)
+        self.assertEqual(sent.count("account/rateLimits/read"), 2)
+
+    def test_refresh_with_null_account_requires_login_without_retrying_usage(self):
+        with self.assertRaisesRegex(usage.UsageError, "Codex 로그인 만료 — 다시 로그인 필요"):
+            self.run_rpc(messages=[
+                {"id": 1, "result": {}}, {"id": 2, "error": {"message": "token_expired"}},
+                {"id": 3, "result": {"account": None, "requiresOpenaiAuth": True}},
+            ])
+        self.assertEqual(len(self.proc.stdin.write.call_args_list), 4)
+        self.proc.terminate.assert_called_once_with()
+
+    def test_initialize_error_does_not_request_usage(self):
+        with self.assertRaisesRegex(usage.UsageError, "initialize 실패: rejected"):
+            self.run_rpc(messages=[{"id": 1, "error": {"message": "rejected"}}])
+        self.assertEqual(len(self.proc.stdin.write.call_args_list), 1)
 
 
 # ── 9. 시작 순서 ─────────────────────────────────────
