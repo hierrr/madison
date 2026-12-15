@@ -10,6 +10,10 @@ description: 현재 작업을 다른 기기로 이관한다 — 커밋·push 없
 
 인자: 첫 단어 = 대상 기기 이름(예: studio), 나머지 = 한 줄 요약(없으면 네가 작성).
 
+## 실행 환경 — Codex 샌드박스
+
+Codex 샌드박스가 네트워크를 막는 모드일 때는 허브(`MADISON_URL`) 요청이 차단으로 실패한다. 그런 Codex에서 실행 중이면 허브에 요청하는 명령(curl·Invoke-RestMethod·Invoke-WebRequest)은 처음부터 샌드박스 밖 실행 권한을 요청해 실행한다(사용자 승인). 차단 오류가 나면 "네트워크 제한으로 실패"로 끝내지 말고 같은 명령을 권한 상승으로 재시도한다. 샌드박스가 네트워크를 허용하거나 전체 권한 모드이면 승인을 요청하지 말고 그대로 실행한다. Claude Code에는 이 제한이 없다.
+
 ## 절차 (순서대로, 전부 수행)
 
 1. **전제 확인**: `~/.claude/madison/env`가 존재해야 한다(없으면 "이 기기는 MADISON 미등록"이라 안내하고 중단). 현재 디렉터리가 git 리포인지 확인한다.
@@ -57,3 +61,37 @@ description: 현재 작업을 다른 기기로 이관한다 — 커밋·push 없
 사용자에게 이유를 설명하고 동의를 받은 뒤: `wip/<주제-슬러그>` 브랜치에 변경을 커밋하고 push한다.
 문서(§5)의 "다음 단계"를 patch 적용 대신 "브랜치 `wip/…` checkout"으로 쓰고, patches 없이 §6으로 등록한다.
 origin이 없어 push도 불가하면 이관 수단이 없다 — 사용자에게 한계를 알린다.
+
+
+## Windows 기기 (PowerShell 대체 절차)
+
+`$env:OS`가 `Windows_NT`인 기기는 bash·jq가 없을 수 있다(Git Bash에 jq가 설치돼 있으면 위 절차를 그대로 써도 된다). 그 외에는 위 절차의 순서·판단은 그대로 두고, curl·jq 부분만 아래 PowerShell(5.1 호환)로 바꾼다. env 파일은 `%USERPROFILE%\.claude\madison\env`.
+
+```powershell
+# 공통 준비 (1·2·6단계에서 사용)
+$cfg = @{}
+Get-Content "$env:USERPROFILE\.claude\madison\env" -Encoding UTF8 | ForEach-Object { if ($_ -match '^([A-Z_]+)=(.*)$') { $cfg[$Matches[1]] = $Matches[2].Trim().Trim('"') } }
+$H = @{ Authorization = "Bearer $($cfg.MADISON_TOKEN)" }
+function Get-Hub($path) {   # 5.1의 Invoke-RestMethod는 한글 응답을 깨뜨리므로 바이트를 UTF-8로 직접 해석
+    $r = Invoke-WebRequest -Uri "$($cfg.MADISON_URL)$path" -Headers $H -UseBasicParsing -TimeoutSec 5
+    [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) | ConvertFrom-Json
+}
+Get-Hub "/api/devices"        # 2단계: 피어 목록
+```
+
+- 4단계 diff 추출: PowerShell의 `>` 리다이렉트는 UTF-16으로 저장해 patch가 깨진다. 반드시 `--output`을 쓴다.
+  `$base = git rev-parse HEAD; git add -N .; git diff HEAD --output="$env:TEMP\madison-handoff.patch"; git reset -q`
+- 5단계 문서 파일도 BOM 없는 UTF-8로 저장한다(`[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))`).
+- 6단계 큐 등록:
+
+```powershell
+$root = git rev-parse --show-toplevel
+$repo = Split-Path $root -Leaf
+$body = [ordered]@{
+    to = "<대상기기>"; repo = $repo; origin = "$(git remote get-url origin 2>$null)"; branch = "$(git branch --show-current)"
+    summary = "<한 줄 요약>"; doc = [IO.File]::ReadAllText("<문서파일>")
+    patches = @(@{ repo = $repo; base = $base; diff = [IO.File]::ReadAllText("$env:TEMP\madison-handoff.patch") })   # patch 없으면 이 줄 생략
+} | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Uri "$($cfg.MADISON_URL)/api/handoffs" -Method Post -Headers $H `
+    -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 10
+```

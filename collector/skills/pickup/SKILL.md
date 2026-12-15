@@ -7,6 +7,10 @@ description: 이 기기의 대기 중인 MADISON 핸드오프를 조회하고 �
 
 대기 중인 핸드오프를 가져와 맥락을 넘겨받는다. 수신과 작업 착수는 별개다.
 
+## 실행 환경 — Codex 샌드박스
+
+Codex 샌드박스가 네트워크를 막는 모드일 때는 허브(`MADISON_URL`) 요청이 차단으로 실패한다. 그런 Codex에서 실행 중이면 허브에 요청하는 명령(curl·Invoke-RestMethod·Invoke-WebRequest)은 처음부터 샌드박스 밖 실행 권한을 요청해 실행한다(사용자 승인). 차단 오류가 나면 "네트워크 제한으로 실패"로 끝내지 말고 같은 명령을 권한 상승으로 재시도한다. 샌드박스가 네트워크를 허용하거나 전체 권한 모드이면 승인을 요청하지 말고 그대로 실행한다. Claude Code에는 이 제한이 없다.
+
 ## 절차
 
 1. `~/.claude/madison/env` 존재 확인(없으면 미등록 안내 후 중단).
@@ -42,3 +46,28 @@ description: 이 기기의 대기 중인 MADISON 핸드오프를 조회하고 �
 이미 수신한 건을 나중에 이어갈 때는 대화에 남은 HF-ID로 `GET /api/handoffs/<id>`를 조회한다. `/pickup`으로 다시 수령하지 않는다.
 
 상태: **대기 중(pending) → 수신됨(delivered) → 작업 중(in_progress) → 완료(done)**. 취소는 `cancelled`다. 도착 알림·SessionStart 안내만으로는 상태를 바꾸지 않는다.
+
+
+## Windows 기기 (PowerShell 대체 절차)
+
+`$env:OS`가 `Windows_NT`인 기기는 bash·jq가 없을 수 있다(Git Bash에 curl이 있으면 위 절차를 그대로 써도 된다). 그 외에는 위 절차의 순서·판단은 그대로 두고, curl 부분만 아래 PowerShell(5.1 호환)로 바꾼다. env 파일은 `%USERPROFILE%\.claude\madison\env`.
+
+```powershell
+$cfg = @{}
+Get-Content "$env:USERPROFILE\.claude\madison\env" -Encoding UTF8 | ForEach-Object { if ($_ -match '^([A-Z_]+)=(.*)$') { $cfg[$Matches[1]] = $Matches[2].Trim().Trim('"') } }
+$H = @{ Authorization = "Bearer $($cfg.MADISON_TOKEN)" }
+function Get-Hub($path) {   # 5.1의 Invoke-RestMethod는 한글 응답을 깨뜨리므로 바이트를 UTF-8로 직접 해석
+    $r = Invoke-WebRequest -Uri "$($cfg.MADISON_URL)$path" -Headers $H -UseBasicParsing -TimeoutSec 5
+    [Text.Encoding]::UTF8.GetString($r.RawContentStream.ToArray()) | ConvertFrom-Json
+}
+# 2단계: 대기 목록 (git 리포가 아니면 $repo는 빈 문자열)
+$root = git rev-parse --show-toplevel 2>$null
+$repo = if ($root) { Split-Path $root -Leaf } else { "" }
+Get-Hub ("/api/handoffs?mine=1&repo=" + [uri]::EscapeDataString($repo))
+# 3·4단계: 상태 갱신 (status = delivered | in_progress | done | cancelled)
+Invoke-RestMethod -Uri "$($cfg.MADISON_URL)/api/handoffs/<id>" -Method Patch -Headers $H `
+    -ContentType "application/json" -Body '{"status":"delivered"}' -TimeoutSec 5
+```
+
+- 한글이 든 patch는 UTF-8(BOM 없음)로 저장해야 `git apply -3`가 적용한다:
+  `[IO.File]::WriteAllText("$env:TEMP\madison-pickup.patch", $diff, (New-Object Text.UTF8Encoding $false))` (`$diff` = `patches`를 `ConvertFrom-Json`한 항목의 `diff`).

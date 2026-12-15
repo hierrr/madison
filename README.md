@@ -450,13 +450,51 @@ gateway if it is enabled. The first install stays manual, as above.
 
 ### Windows (beta)
 
-Windows collectors ship as PowerShell scripts (`collector/install.ps1`,
-`report.ps1`) using the Task Scheduler instead of launchd — **unverified on real
-hardware and behind the macOS collector in feature coverage** (e.g. the background
-subagent/shell counters are not implemented). The intended flow is
-the same zero-touch onboarding: hand the machine's own agent the install command
-and let it wire up the hooks. If you run Claude Code inside **WSL**, use the regular
-Linux `install.sh` instead — that path is fully supported, not beta.
+Windows collectors ship as PowerShell scripts (`collector/install.ps1`, `report.ps1`) using
+the Task Scheduler instead of launchd — **validated so far on one real machine (Windows 10 21H1, PowerShell 5.1, Python 3.14), still beta**. They run on the
+stock **Windows PowerShell 5.1** (PowerShell 7 is not required). Token accounting, the
+shutdown queue, and usage reconciliation reuse the same `worker.py` as macOS, so the machine
+needs a **real Python 3.8+** (python.org installer, "all users" + "add to PATH"; the Microsoft
+Store `python.exe` alias in `%LOCALAPPDATA%\Microsoft\WindowsApps` is not a Python and is
+skipped). Without Python the collector still reports session states, but token accounting
+and reconciliation stay off and the installer says so.
+
+Hand the machine's own agent the install command and let it wire up the hooks:
+
+```powershell
+irm https://<hub-api-host>/install.ps1 -OutFile install.ps1
+$env:MADISON_ENROLL_SECRET = "<ENROLL_SECRET>"      # keeps the secret out of the command line
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Name office-pc -Hub https://<hub-api-host>
+```
+
+The installer merges the hooks (including `SubagentStop`) into
+`%USERPROFILE%\.claude\settings.json` and `%USERPROFILE%\.codex\hooks.json` (`-NoCodex` to
+skip Codex), installs the `/handoff`·`/pickup` skills for Claude Code and Codex (they carry a
+PowerShell fallback, so `jq` is not required), stores the Python path in
+`%USERPROFILE%\.claude\madison\env` (`MADISON_PYTHON`), reports the installed version through
+`worker.py installed`, and registers a 5-minute flusher task (`\MADISON\madison-flush`) that
+runs `worker.py run`, flushes the spool, and raises a toast for new handoffs. The hub binds
+`127.0.0.1` by default, so a Windows device normally reports through the tunnel host.
+Hook commands use forward-slash paths in quotes; JSON files are written as UTF-8 without BOM,
+event payloads and the spool are pure ASCII (non-ASCII escaped), and hook input is read as
+UTF-8, so Korean user names and prompts survive the Windows code pages. If you run Claude
+Code inside **WSL**, use the regular Linux `install.sh` instead — that path is fully
+supported, not beta.
+
+| | macOS / Linux | Windows (beta) |
+|---|---|---|
+| Hook script | `report.sh` (needs `jq`, `python3`) | `report.ps1` (PowerShell 5.1) + `worker.py` (Python 3.8+) |
+| Session states, prompts, tools, approvals, idle | yes | yes |
+| Handoff injection at session start, `/handoff`·`/pickup` | yes | yes (skills carry a PowerShell path) |
+| Handoff notification | `osascript` banner | toast via the Windows PowerShell AppUserModelID |
+| Session tokens (`detail.tokens`) at turn end | `jq` full scan per turn | `worker.py tokens` (same result, incremental offset cache) — Python only |
+| Session end | `worker.py enqueue` → launchd flusher | same; falls back to a spool-first minimal event if the worker is missing or slow |
+| Usage reconciliation / audit / installed report | `worker.py` | same `worker.py` — Python only |
+| Background subagent/shell counters | start `+1` and snapshot sync | same |
+| Spool cap | 5,000 lines | 5,000 lines |
+| Flusher | launchd (`WatchPaths` + 5 min) | Task Scheduler, 5 min (no file watch — shutdown events can take up to 5 min) |
+| Model/effort fallback from the transcript | every event | at turn end only (the hook runs Python only there) |
+| Antigravity | yes | no (use WSL `install.sh`) |
 
 ## Moving work between machines
 
@@ -614,7 +652,7 @@ The dashboard UI and AI-generated task summaries are currently Korean-only.
 
 Built and running as a personal fleet console. Local Claude Code and Codex CLI/app
 surfaces are collected through global hooks. The Windows collector remains beta
-(unverified on real hardware). Contributions welcome.
+(validated on one Windows 10 machine only). Contributions welcome.
 
 ## License
 

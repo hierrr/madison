@@ -386,11 +386,47 @@ cp collector/hermes/env.example ~/.hermes/plugins/madison/env
 
 ### Windows (베타)
 
-Windows 수집기는 launchd 대신 작업 스케줄러를 쓰는 PowerShell 스크립트
-(`collector/install.ps1`, `report.ps1`)로 제공됩니다. 다만 **실기기에서 검증하지 않았고
-macOS 수집기보다 기능이 뒤처지는** 베타입니다(예: 백그라운드 서브에이전트·셸 카운터 미구현). 쓰는 방식은 똑같은 제로터치 온보딩이라, 그
-기기의 에이전트에게 설치 명령을 건네고 훅 배선을 맡기면 됩니다. **WSL** 안에서 Claude Code를
-쓴다면 리눅스용 `install.sh`를 그대로 쓰세요. 이쪽은 베타가 아니라 정식 지원 경로입니다.
+Windows 수집기는 launchd 대신 작업 스케줄러를 쓰는 PowerShell 스크립트(`collector/install.ps1`,
+`report.ps1`)로 제공되며 **실기 한 대(Windows 10 21H1·PowerShell 5.1·Python 3.14)에서 검증 중인 베타**입니다. 윈도우 기본 **Windows PowerShell 5.1**에서
+동작하고 PowerShell 7은 필요 없습니다. 토큰 집계·종료 큐·사용량 대조는 맥과 같은 `worker.py`를
+그대로 쓰므로 기기에 **진짜 Python 3.8 이상**이 필요합니다(python.org 설치 프로그램에서 "모든
+사용자"·"PATH에 추가" 선택. `%LOCALAPPDATA%\Microsoft\WindowsApps`의 스토어 연결용 `python.exe`는
+Python이 아니라 건너뜁니다). Python이 없어도 세션 상태 보고는 되지만 토큰 집계·사용량 대조는
+꺼지고, 설치기가 그렇게 경고합니다.
+
+그 기기의 에이전트에게 설치 명령을 건네고 훅 배선을 맡기면 됩니다.
+
+```powershell
+irm https://<허브-API-호스트>/install.ps1 -OutFile install.ps1
+$env:MADISON_ENROLL_SECRET = "<ENROLL_SECRET>"      # 명령줄에 암호를 남기지 않음
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Name office-pc -Hub https://<허브-API-호스트>
+```
+
+설치기는 훅(`SubagentStop` 포함)을 `%USERPROFILE%\.claude\settings.json`과
+`%USERPROFILE%\.codex\hooks.json`에 병합하고(`-NoCodex`로 Codex 제외), Claude Code·Codex에
+`/handoff`·`/pickup` 스킬을 설치하며(PowerShell 대체 절차가 있어 `jq` 불필요), Python 경로를
+`%USERPROFILE%\.claude\madison\env`의 `MADISON_PYTHON`에 기록하고, `worker.py installed`로 설치
+버전을 보고하며, `worker.py run`·스풀 플러시·핸드오프 토스트를 맡는 5분 주기 플러셔 작업
+(`\MADISON\madison-flush`)을 등록합니다. 허브는 기본적으로 `127.0.0.1`에만 바인딩하므로
+윈도우 기기는 보통 터널 호스트로 보고합니다. 훅 명령의 경로는 따옴표로 감싼 슬래시(/) 표기이고,
+JSON 파일은 BOM 없는 UTF-8, 이벤트·스풀은 비ASCII를 이스케이프한 순수 ASCII, 훅 입력은
+UTF-8로 읽어 한글 사용자 이름·프롬프트가 코드페이지에 깨지지 않습니다. **WSL** 안에서 Claude
+Code를 쓴다면 리눅스용 `install.sh`를 그대로 쓰세요. 이쪽은 베타가 아니라 정식 지원 경로입니다.
+
+| | macOS / Linux | Windows (베타) |
+|---|---|---|
+| 훅 스크립트 | `report.sh` (`jq`·`python3` 필요) | `report.ps1` (PowerShell 5.1) + `worker.py` (Python 3.8+) |
+| 세션 상태·프롬프트·도구·승인·입력 대기 | 지원 | 지원 |
+| 세션 시작 핸드오프 안내, `/handoff`·`/pickup` | 지원 | 지원 (스킬에 PowerShell 절차 포함) |
+| 핸드오프 도착 알림 | `osascript` 배너 | Windows PowerShell AppUserModelID 토스트 |
+| 턴 종료 세션 토큰(`detail.tokens`) | 턴마다 `jq` 전체 스캔 | `worker.py tokens` (같은 결과, 증분 오프셋 캐시) — Python 필요 |
+| 세션 종료 | `worker.py enqueue` → launchd 플러셔 | 동일. 워커가 없거나 느리면 스풀 우선 최소 이벤트로 폴백 |
+| 사용량 대조·감사·설치 보고 | `worker.py` | 같은 `worker.py` — Python 필요 |
+| 백그라운드 서브에이전트·셸 카운터 | 시작 `+1` + 스냅샷 동기화 | 동일 |
+| 스풀 상한 | 5,000줄 | 5,000줄 |
+| 플러셔 | launchd(`WatchPaths` + 5분) | 작업 스케줄러 5분 (파일 감시 없음 — 종료 이벤트가 최대 5분 지연) |
+| 전사본 기반 모델·effort 폴백 | 모든 이벤트 | 턴 종료에서만 (그 지점에서만 훅이 Python을 호출) |
+| Antigravity | 지원 | 미지원 (WSL `install.sh` 사용) |
 
 ## 기기 간 작업 이관
 
@@ -527,7 +563,7 @@ rm -rf ~/.claude/madison ~/.claude/skills/handoff ~/.claude/skills/pickup \
 ## 상태
 
 개인용 플릿 콘솔로 만들어 실제로 쓰고 있습니다. Claude Code와 Codex의 로컬 CLI/앱 경로를
-전역 훅으로 지원하며, Windows 수집기는 아직 베타(실기기 미검증)입니다. 기여는 언제든 환영합니다.
+전역 훅으로 지원하며, Windows 수집기는 아직 베타(실기 한 대에서만 검증)입니다. 기여는 언제든 환영합니다.
 
 ## 라이선스
 

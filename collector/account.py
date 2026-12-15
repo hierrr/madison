@@ -271,10 +271,13 @@ def _write_cache(cache_file: Path, stamp, data: dict) -> None:
     tmp = None
     try:
         directory = cache_file.parent
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Windows의 Python 3.13+에서 mode=0o700은 '만든 주체만' ACL이 되어, 관리자 권한으로 만들면 일반 권한 훅이
+        # 못 읽는다 — Windows는 사용자 프로필 ACL을 상속한다(worker.py _dir_mode와 같은 이유).
+        directory.mkdir(mode=0o777 if sys.platform == "win32" else 0o700, parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(directory), prefix=cache_file.name + ".", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            os.fchmod(f.fileno(), 0o600)
+            if hasattr(os, "fchmod"):   # Windows에는 없다 (사용자 프로필 폴더가 이미 사용자 전용)
+                os.fchmod(f.fileno(), 0o600)
             json.dump({"version": _CACHE_VERSION, "stamp": stamp, **data}, f)
         os.replace(tmp, cache_file)
         tmp = None

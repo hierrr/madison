@@ -990,7 +990,7 @@ class CollectorTests(unittest.TestCase):
         self.assertIn('Resolve-Account $AgentName ($frontend -eq "auto")', block)
         self.assertIn("if ($account) { $detail.account = $account }", block)
         # 함수 정의가 호출보다 앞, 그리고 stdin 처리보다 앞
-        self.assertLess(ps1.index("function Resolve-Account"), ps1.index("[Console]::In.ReadToEnd()"))
+        self.assertLess(ps1.index("function Resolve-Account"), ps1.index("[Console]::OpenStandardInput()"))
         self.assertIn('$codexBase = if ($env:CODEX_HOME)', ps1)
         # 설치기는 cache 폴더를 만든다
         install_ps1 = (REPO / "collector" / "install.ps1").read_text(encoding="utf-8")
