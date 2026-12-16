@@ -145,7 +145,10 @@ push a piece of work from one machine to another without walking over to it.
   under a named MADISON entry; existing hooks are preserved. `PreInvocation`
   repeats within a turn, so transcript user-step identity prevents duplicate
   prompts. `Stop` means turn completion; CLI process exit is tracked separately
-  using its PID and start time. The provider has no approval-request or session-end
+  using its PID and start time. A session whose `agy` process was never identified
+  is recorded as ended (`owner_unknown_idle`) after an hour without hooks
+  between turns.
+  The provider has no approval-request or session-end
   hook. MADISON observes `PostToolUse` without installing a `PreToolUse` policy
   hook, so it does not change tool permissions. Approval waiting cannot be shown
   as a distinct state. The transcript includes thinking in output but does not

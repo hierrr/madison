@@ -400,6 +400,8 @@ class CollectorTests(unittest.TestCase):
                 self.assertNotIn("async", handlers[0], name)
             stop_madison = [h for group in hooks["Stop"] for h in group.get("hooks", []) if "madison" in h["command"]]
             self.assertEqual(stop_madison[0]["timeout"], 5)
+            prompt_madison = [h for group in hooks["UserPromptSubmit"] for h in group.get("hooks", []) if "madison" in h["command"]]
+            self.assertEqual(prompt_madison[0]["timeout"], 10)
             claude_end = json.loads(settings_path.read_text())["hooks"]["SessionEnd"][0]["hooks"]
             self.assertEqual(claude_end[0]["timeout"], 10)
             self.assertEqual(claude_end[0]["statusMessage"], "keep")

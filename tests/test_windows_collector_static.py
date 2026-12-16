@@ -116,7 +116,7 @@ class WindowsCollectorStaticTests(unittest.TestCase):
         self.assertIn("Start-ScheduledTask", self.install)
 
     def test_installer_keeps_codex_session_start_timeout(self):
-        self.assertIn('if ($hookName -in @("SessionStart", "Stop")) { 10 }', self.install)
+        self.assertIn('if ($hookName -in @("SessionStart", "Stop", "UserPromptSubmit")) { 10 }', self.install)
 
     def test_flusher_starts_hidden_without_console_flash(self):
         # powershell -WindowStyle Hidden은 콘솔이 잠깐 떴다 숨는다(5분마다 깜빡임 — 실기 실측) → wscript 숨김 시작
@@ -163,7 +163,7 @@ class WindowsCollectorStaticTests(unittest.TestCase):
 
     def test_collector_version_was_bumped_with_this_change(self):
         version = json.loads((ROOT / "collector/version.json").read_text())
-        self.assertEqual(version["version"], "2026.12.15.1")
+        self.assertEqual(version["version"], "2026.12.16.1")
         self.assertEqual(version["audit_revision"], 1)
 
     def test_codex_sandbox_section_is_limited_to_network_blocking_mode(self):

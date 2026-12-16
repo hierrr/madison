@@ -19,7 +19,7 @@
           {
             "type": "command",
             "command": "~/.claude/madison/report.sh prompt codex-cli 2>/dev/null || true",
-            "timeout": 5
+            "timeout": 10
           }
         ]
       }

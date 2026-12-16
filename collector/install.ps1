@@ -318,8 +318,10 @@ if (-not $NoCodex) {
         # 윈도우는 훅마다 powershell.exe 기동(저사양 실측 약 0.85초)이 붙고, SessionStart는 이벤트 전송과
         # 인계 조회로 허브(터널) 요청이 두 번이라(각 약 1초) 3초 제한을 넘긴다(실기 실측).
         # Stop은 토큰 계산(worker.py, 약 0.7초)까지 더해 단독 약 2.7초이고, 다른 훅·세션 처리와 겹치면 5초를
-        # 넘겨 이벤트가 끊길 수 있다(실기 실측, 간헐) — SessionStart·Stop은 10초. SessionEnd는 Codex 상한이 3초라 그대로.
-        $hookTimeout = if ($hookName -in @("SessionStart", "Stop")) { 10 } elseif ($hookName -eq "SessionEnd") { 3 } else { 5 }
+        # 넘겨 이벤트가 끊길 수 있다(실기 실측, 간헐) — SessionStart·Stop은 10초.
+        # UserPromptSubmit도 한동안 쉰 뒤 첫 실행에서는 powershell 기동이 느려 5초를 넘겨 실패한다(실기 실측, 간헐) — 10초.
+        # SessionEnd는 Codex 상한이 3초라 그대로.
+        $hookTimeout = if ($hookName -in @("SessionStart", "Stop", "UserPromptSubmit")) { 10 } elseif ($hookName -eq "SessionEnd") { 3 } else { 5 }
         $status = if ($hookName -eq "SessionStart") { "Reporting session start to MADISON" } else { "" }
         $wanted = New-Handler (New-HookCommand $reportCmdPath $ev "codex-cli") $hookTimeout $status
         if (Merge-Hook $codexDoc["hooks"] $hookName $wanted (New-HookCommand $reportPath $ev "codex-cli") "") { $codexChanged = $true }

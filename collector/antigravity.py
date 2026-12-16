@@ -14,7 +14,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -26,6 +25,10 @@ KINDS = ("in", "out", "cr", "cw", "th")
 # PreToolUse deliberately omitted: its required permission decision would
 # change native approval behavior (an empty response denies the tool in 1.5.22).
 HOOKS = ("SessionStart", "PreInvocation", "PostToolUse", "PostInvocation", "Stop")
+# A session whose agy process was never identified cannot report its exit.
+# End it after this much hook silence between turns; a later hook starts a
+# new generation.
+OWNERLESS_QUIET_SECONDS = 3600
 
 
 def utcnow():
@@ -86,10 +89,10 @@ def owner_process(table=None, parent=None):
         row = table.get(pid)
         if not row:
             break
-        try:
-            argv = shlex.split(row["command"])
-        except ValueError:
-            argv = []
+        # ps joins argv with spaces and never quotes, so this is not shell
+        # syntax: shlex.split failed on prompts with an unmatched quote or a
+        # trailing backslash and lost the owner (no session_end, 2026-12-16).
+        argv = row["command"].split()
         if argv and Path(argv[0]).name == "agy":
             automatic = any(a in ("-p", "--print", "--prompt") or a.startswith(("--print=", "--prompt="))
                             for a in argv[1:])
@@ -179,7 +182,9 @@ def handle_hook(directory, name, payload, owner=None):
     with state_lock(path):
         state = read_json(path, {})
         current_owner = owner if owner is not None else owner_process()
-        new = not state or state.get("ended") or (current_owner and state.get("owner") != current_owner)
+        # Only a different known owner is a resume. An owner found after a
+        # failed lookup is the same run and must not restart the session.
+        new = not state or state.get("ended") or (current_owner and state.get("owner") not in (None, current_owner))
         if new:
             state = {"sid": sid, "generation": str(uuid.uuid4()), "turn_active": False, "turn": 0}
         if new or name in ("PreInvocation", "Stop"):
@@ -364,17 +369,37 @@ def transcript_summary(path, *, limit=None):
 
 
 def reap_exited(directory, table=None):
-    """Queue an end only when a previously observed agy owner is gone."""
+    """Queue an end when a previously observed agy owner is gone, or when a
+    session without a known owner has been quiet for OWNERLESS_QUIET_SECONDS."""
     table = process_table() if table is None else table
-    if table is None:
-        return True, False
     active = False
     emitted = False
     for path in (Path(directory) / "antigravity").glob("*.json"):
         with state_lock(path):
             state = read_json(path, {})
             owner = state.get("owner")
-            if state.get("ended") or not isinstance(owner, dict):
+            if state.get("ended") or not state.get("sid"):
+                continue
+            if not isinstance(owner, dict) or isinstance(owner.get("pid"), bool) or not isinstance(owner.get("pid"), int):
+                # Only a session idle between turns: a running turn is already
+                # shown as signal-lost by the hub TTL, and a long tool call
+                # without hooks must not be cut. Every hook write refreshes
+                # the file, so its age is hook silence.
+                if state.get("turn_active"):
+                    continue
+                try:
+                    quiet = time.time() - path.stat().st_mtime
+                except OSError:
+                    continue
+                if quiet >= OWNERLESS_QUIET_SECONDS:
+                    queue_event(directory, state, "session_end", {"reason": "owner_unknown_idle"})
+                    emitted = True
+                    state["ended"] = True
+                    atomic_json(path, state)
+                continue
+            if table is None:
+                # A failed lookup is never treated as exit.
+                active = True
                 continue
             row = table.get(owner.get("pid"))
             if row and row.get("start") == owner.get("start"):

@@ -145,6 +145,68 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual(agy.owner_process(table, 22)["frontend"], "cli")
         self.assertIsNone(agy.owner_process(table, 99))
 
+    def test_owner_detection_survives_text_that_is_not_shell_syntax(self):
+        # ps prints argv unquoted; an apostrophe in the prompt used to make
+        # shlex.split raise, leaving the session without an owner (2026-12-16).
+        for prompt in ("Read the repository's README", 'Say "hi', "Ends with a backslash \\"):
+            with self.subTest(prompt=prompt):
+                table = {22: {"ppid": 42, "start": "now", "command": "sh -c python3 hook.py"},
+                         42: {"ppid": 1, "start": "then",
+                              "command": "/Users/me/.local/bin/agy --print-timeout 300s -p " + prompt}}
+                self.assertEqual(agy.owner_process(table, 22), {"pid": 42, "start": "then", "frontend": "auto"})
+
+    def test_owner_found_after_failed_lookup_keeps_the_same_session(self):
+        with patch.object(agy, "owner_process", return_value=None):
+            agy.handle_hook(self.mad, "PreInvocation", self.payload)
+        self.hook("PostInvocation")
+        self.hook("Stop", fullyIdle=True)
+        events = [e["event"] for e in self.events()]
+        self.assertEqual(events.count("session_start"), 1)
+        self.assertEqual(events.count("prompt"), 1)
+        state = json.loads(agy.state_path(self.mad, "conversation-1").read_text())
+        self.assertEqual(state["owner"], self.owner)
+        self.assertEqual(state["frontend"], "cli")
+        # A different known owner is still a resume and starts a new generation.
+        self.owner = {**self.owner, "pid": 55, "start": "new-process"}
+        self.hook("PreInvocation")
+        self.assertEqual([e["event"] for e in self.events()].count("session_start"), 2)
+
+    def test_ownerless_session_ends_after_hook_silence_even_without_ps(self):
+        path = agy.state_path(self.mad, "conversation-1")
+        old = lambda: path.stat().st_mtime - agy.OWNERLESS_QUIET_SECONDS - 1
+        with patch.object(agy, "owner_process", return_value=None):
+            agy.handle_hook(self.mad, "PreInvocation", self.payload)
+            # A long tool call inside a turn sends no hooks; it is not cut.
+            stamp = old(); os.utime(path, (stamp, stamp))
+            self.assertEqual(agy.reap_exited(self.mad, {}), (False, False))
+            agy.handle_hook(self.mad, "Stop", {**self.payload, "fullyIdle": True})
+        self.assertEqual(agy.reap_exited(self.mad, {}), (False, False))
+        stamp = old(); os.utime(path, (stamp, stamp))
+        with patch.object(agy, "process_table", return_value=None):
+            self.assertEqual(agy.reap_exited(self.mad), (False, True))
+        self.assertEqual(agy.reap_exited(self.mad, {}), (False, False))
+        ended = [e for e in self.events() if e["event"] == "session_end"]
+        self.assertEqual(len(ended), 1)
+        self.assertEqual(ended[0]["detail"]["reason"], "owner_unknown_idle")
+        # Activity after the safety net is a new generation, like a resume.
+        self.hook("PreInvocation")
+        self.assertEqual([e["event"] for e in self.events()].count("session_start"), 2)
+
+    def test_damaged_state_files_do_not_stop_the_reaper(self):
+        directory = self.mad / "antigravity"
+        directory.mkdir()
+        (directory / "empty.json").write_text("")
+        (directory / "no-sid.json").write_text('{"owner": {"pid": 42, "start": "then"}}')
+        (directory / "no-pid.json").write_text('{"sid": "damaged", "owner": {}}')
+        stamp = (directory / "no-pid.json").stat().st_mtime - agy.OWNERLESS_QUIET_SECONDS - 1
+        os.utime(directory / "no-pid.json", (stamp, stamp))
+        # The real process_start raises TypeError on pid None, which aborted
+        # the whole worker run before any queued event was sent.
+        self.process_start.side_effect = AssertionError("damaged owner reached process_start")
+        self.assertEqual(agy.reap_exited(self.mad, {}), (False, True))
+        ended = [e for e in self.events() if e["event"] == "session_end"]
+        self.assertEqual([e["session_id"] for e in ended], ["damaged"])
+
     def test_template_never_changes_tool_approval_policy(self):
         template = json.loads((ROOT / "collector/antigravity-hooks.template.json").read_text())["madison"]
         self.assertNotIn("PreToolUse", template)
