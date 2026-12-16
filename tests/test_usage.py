@@ -221,6 +221,54 @@ class HistoryTests(unittest.TestCase):
         resets = usage.history(self.conn, days=0)["codex"][0]["resets"]["7d"]
         self.assertEqual([(r["from"], r["to"], r["early"]) for r in resets], [(26, 0, True)])
 
+    def drops(self, provider, account, win, rows):
+        self.conn.executemany("INSERT INTO usage_history (ts, provider, account, win, pct, resets_at)"
+                              " VALUES (?,?,?,?,?,?)", [(ts, provider, account, win, pct, end) for ts, pct, end in rows])
+        return [(r["from"], r["to"], r["early"]) for r in usage.detect_resets(self.conn, provider, win, None, account)]
+
+    def test_small_drop_in_same_window_is_not_a_reset(self):
+        # 2026-12-16 실측: 팀 공용 Antigravity 계정의 7d Gemini가 창 끝 시각은 그대로인 채 82%↔83%를 오갔다
+        end = usage.to_epoch("2026-12-18T03:35:27Z")
+        rows = [(f"2026-12-16T07:{m:02d}:00Z", pct, end) for m, pct in
+                [(0, 82), (6, 83), (12, 82), (18, 83), (21, 82), (33, 83), (39, 82)]]
+        self.assertEqual(self.drops("antigravity", "team@example.com", "7d Gemini Models", rows), [])
+        # 창 끝 시각이 그대로인 중간 폭 하락(절반이 안 됨)도 리셋이 아니다 — 리셋은 사용량이 거의 비워지는 것
+        self.assertEqual(self.drops("claude", ACCT["claude"], "7d all models",
+                                    [("2026-12-01T00:00:00Z", 60, end), ("2026-12-01T01:00:00Z", 45, end)]), [])
+
+    def test_large_drop_keeping_window_end_is_an_early_reset(self):
+        # Claude는 조기 리셋 때도 주간 리셋 시각을 그대로 둔다 — 2026-12-10 실측 7d 전체 81%→32%, Fable 99%→0%
+        end = usage.to_epoch("2026-12-15T16:00:00Z")
+        self.assertEqual(self.drops("claude", ACCT["claude"], "7d all models",
+                                    [("2026-12-10T08:46:25Z", 81, end), ("2026-12-10T08:51:26Z", 32, end + 0.6)]),
+                         [(81, 32, True)])
+
+    def test_small_drop_into_a_later_window_is_a_reset(self):
+        # 2026-09-12 실측: Codex 7d 3%→0%, 창 끝 시각이 49시간 늦춰짐 — 폭은 작아도 새 창이다
+        self.assertEqual(self.drops("codex", ACCT["codex"], "7d",
+                                    [("2026-09-12T08:06:00Z", 3, 1789629047.0),
+                                     ("2026-09-12T08:12:19Z", 0, 1789805539.0)]),
+                         [(3, 0, True)])
+        # 예정 시각이 지난 뒤의 하락은 폭과 무관하게 정상 리셋 — 새 창 끝을 몰라도(미사용 창) 마찬가지
+        self.assertEqual(self.drops("codex", ACCT["codex"], "5h",
+                                    [("2026-09-12T00:00:00Z", 3, usage.to_epoch("2026-09-12T05:00:00Z")),
+                                     ("2026-09-12T06:00:00Z", 1, None)]),
+                         [(3, 1, False)])
+
+    def test_reset_fall_thresholds(self):
+        end = usage.to_epoch("2026-12-18T00:00:00Z")
+        case = lambda a, b, win: self.drops("claude", ACCT["claude"], win,
+                                            [("2026-12-01T00:00:00Z", a, end), ("2026-12-01T01:00:00Z", b, end)])
+        self.assertEqual(case(20, 10, "w1"), [(20, 10, True)])   # 정확히 10%p·절반
+        self.assertEqual(case(15, 7, "w2"), [])                  # 절반 이하지만 10%p 미만
+        self.assertEqual(case(70, 40, "w3"), [])                 # 절반을 넘게 남음
+        # 창 끝 시각이 600초 이내로만 늦춰진 것(Claude의 소수점 흔들림 포함)은 같은 창
+        self.assertEqual(self.drops("claude", ACCT["claude"], "w4",
+                                    [("2026-12-01T00:00:00Z", 83, end), ("2026-12-01T01:00:00Z", 82, end + 600)]), [])
+        self.assertEqual(self.drops("claude", ACCT["claude"], "w5",
+                                    [("2026-12-01T00:00:00Z", 83, end), ("2026-12-01T01:00:00Z", 82, end + 601)]),
+                         [(83, 82, True)])
+
 
 class EpochTests(unittest.TestCase):
     def test_naive_iso_is_utc(self):

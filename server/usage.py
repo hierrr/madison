@@ -1354,6 +1354,7 @@ def _claim_plan_drops(resets: list, changes: list, win: str) -> list:
 
 
 RESET_EARLY_SLACK = 600   # 초 — 예정 리셋 시각보다 이만큼 이르면 프로바이더 발 조기 리셋으로 본다
+RESET_MIN_FALL = 10       # %p — 창 끝 시각이 그대로인 하락은 이만큼 이상 그리고 절반 이하로 떨어져야 리셋
 
 
 def _rewound(prev, row) -> bool:
@@ -1363,9 +1364,27 @@ def _rewound(prev, row) -> bool:
     return isinstance(a, (int, float)) and isinstance(b, (int, float)) and b < a - RESET_EARLY_SLACK
 
 
+def _is_reset(prev, row, ts) -> bool:
+    """pct 하락(prev → row)이 창 리셋인지. 셋 중 하나면 리셋이다.
+    - 예정 리셋 시각이 지났다(정상 리셋).
+    - 창 끝 시각이 늦춰졌다 = 프로바이더가 새 창을 일찍 열었다(Codex는 3%→0%처럼 작은 하락도 이렇다).
+    - 그 밖(창 끝 시각이 그대로·모름 등)이면 크게 떨어졌을 때만 — RESET_MIN_FALL %p 이상, 그리고 절반 이하로.
+      리셋은 창을 비우므로 남는 값은 리셋 뒤에 쓴 양뿐이다. Claude는 조기 리셋 때도 주간 리셋 시각을 그대로
+      둔다(10-08·11-12·11-26·12-10 실측, 가장 덜 떨어진 것이 12-10의 81%→32%).
+    같은 창 안의 소폭 하락은 리셋이 아니다: 팀 공용 계정인 Antigravity 7d Gemini는 다른 팀원이 쓰는 동안
+    82%↔83%를 몇 분마다 오갔고, 그 1%p 하락이 모두 조기 리셋으로 잡혔다(2026-12-16)."""
+    a, b = prev["resets_at"], row["resets_at"]
+    num = lambda v: isinstance(v, (int, float))
+    if num(a) and ts is not None and ts >= a - RESET_EARLY_SLACK:
+        return True
+    if num(a) and num(b) and b > a + RESET_EARLY_SLACK:
+        return True
+    return prev["pct"] - row["pct"] >= RESET_MIN_FALL and row["pct"] * 2 <= prev["pct"]
+
+
 def detect_resets(c, provider: str, win: str, frm: float | None, account: str = "") -> list:
-    """pct 하락 = 창 리셋. 직전 행의 resets_at보다 이르면 early(프로바이더가 임의 초기화한 경우).
-    만료 스냅샷 행은 건너뛰고, 창 끝 시각이 뒤로 간 하락은 리셋이 아니다.
+    """리셋으로 볼 만한 pct 하락(_is_reset)만 창 리셋. 직전 행의 resets_at보다 이르면 early(프로바이더가
+    임의 초기화한 경우). 만료 스냅샷 행은 건너뛰고, 창 끝 시각이 뒤로 간 하락은 리셋이 아니다.
     반환: [{ts, from, to, early}] — 범위 안의 하락만 (직전 기준행은 범위 밖에서 이어받는다)."""
     if frm is not None:
         cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(frm))
@@ -1382,8 +1401,8 @@ def detect_resets(c, provider: str, win: str, frm: float | None, account: str = 
     for r in rows:
         if prev is not None and _rewound(prev, r):
             continue   # 옛 창 값 — 다음 행의 기준으로도 쓰지 않는다
-        if prev is not None and r["pct"] < prev["pct"]:
-            ts = to_epoch(r["ts"])
+        ts = to_epoch(r["ts"])
+        if prev is not None and r["pct"] < prev["pct"] and _is_reset(prev, r, ts):
             early = (isinstance(prev["resets_at"], (int, float)) and ts is not None
                      and ts < prev["resets_at"] - RESET_EARLY_SLACK)
             out.append({"ts": int(ts) if ts else None, "from": prev["pct"], "to": r["pct"],
